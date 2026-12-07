@@ -1,0 +1,10 @@
+{
+  "_instrucciones": "Cambia 'opcion' por 1, 2, 3 o 4 en GitHub y guarda. GitHub Pages se actualizará automáticamente con el nuevo modelo.",
+  "opcion": 1,
+  "modelos": {
+    "1": { "id": "gemini-4-hydrogen", "nombre": "Gemini 4 Hydrogen (Recomendado / Free Tier)" },
+    "2": { "id": "gemini-3.8-flash", "nombre": "Gemini 3.8 Flash (Rápido)" },
+    "3": { "id": "gemini-3.5-flash-lite", "nombre": "Gemini 3.5 Flash-Lite (Ultra económico)" },
+    "4": { "id": "gemini-4-neon", "nombre": "Gemini 4 Neon (Máxima calidad editorial)" }
+  }
+}
