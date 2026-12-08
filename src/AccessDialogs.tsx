@@ -49,8 +49,9 @@ export function HelpDialog({ close }: { close: () => void }) {
   </Modal>;
 }
 
-export function SettingsDialog({ access, close, save, clear }: {
-  access: Access | null; close: () => void; save: (key: string) => void; clear: () => void;
+export function SettingsDialog({ access, showMetrics, onToggleMetrics, close, save, clear }: {
+  access: Access | null; showMetrics: boolean; onToggleMetrics: (value: boolean) => void;
+  close: () => void; save: (key: string) => void; clear: () => void;
 }) {
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
@@ -90,6 +91,11 @@ export function SettingsDialog({ access, close, save, clear }: {
           onClick={() => update(clear, 'Clave propia borrada.')}>Borrar clave propia</button>}
       </div>
     </form>
+    <div className="settings-divider" />
+    <label className="check-row">
+      <input type="checkbox" checked={showMetrics} onChange={(event) => onToggleMetrics(event.target.checked)} />
+      <span>Enseñar datos</span>
+    </label>
     <ErrorMessage text={error} />
     {notice && <p className="message notice" role="status">{notice}</p>}
   </Modal>;

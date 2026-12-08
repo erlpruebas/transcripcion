@@ -106,6 +106,9 @@ export default function App() {
   const [backend, setBackend] = useState<Backend | null>(null);
   const [ownAccess, setOwnAccess] = useState(readOwnAccess);
   const [invitation, setInvitation] = useState(readInvitation);
+  const [showMetrics, setShowMetrics] = useState(() => {
+    try { return window.localStorage.getItem('transcripcion-ensenar-datos') === '1'; } catch { return false; }
+  });
   const [dialog, setDialog] = useState<'admin' | 'settings' | 'help' | null>(() => window.location.hash === '#admin' ? 'admin' : null);
   const [redeeming, setRedeeming] = useState(() => new URLSearchParams(window.location.search).has('acceso'));
   const [invitationNotice, setInvitationNotice] = useState('');
@@ -477,7 +480,7 @@ export default function App() {
               <p className="document-stats">
                 {numberFormat.format(wordCount)} {wordCount === 1 ? 'palabra' : 'palabras'}
                 {duration !== null && <> · Aprox. {formatDuration(duration)} de audio</>}
-                {' · '}{formatUsage(result.metrics)}
+                {showMetrics && <>{' · '}{formatUsage(result.metrics)}</>}
               </p>
               {result.cleanupFailed && <p className="message notice" role="status"><CircleAlert size={18} /><span>No se pudo confirmar la eliminación de la copia temporal en Gemini.</span></p>}
             </> : <div className="empty-state">
@@ -511,7 +514,12 @@ export default function App() {
       </div>
     </main>
     {dialog === 'help' && <HelpDialog close={closeDialog} />}
-    {dialog === 'settings' && <SettingsDialog access={access} close={closeDialog}
+    {dialog === 'settings' && <SettingsDialog access={access} showMetrics={showMetrics}
+      onToggleMetrics={(value) => {
+        setShowMetrics(value);
+        try { window.localStorage.setItem('transcripcion-ensenar-datos', value ? '1' : '0'); } catch { /* noop */ }
+      }}
+      close={closeDialog}
       save={(key) => setOwnAccess(saveOwnAccess(key))}
       clear={() => { clearOwnAccess(); setOwnAccess(null); }} />}
     {dialog === 'admin' && <AdminDialog backend={backend} close={closeDialog} />}
