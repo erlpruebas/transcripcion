@@ -53,17 +53,29 @@ export async function prepareAudio(file: File, duration: number | null): Promise
     const decoder = new OfflineAudioContext(1, 1, SAMPLE_RATE);
     const decoded = await decoder.decodeAudioData(await file.arrayBuffer());
     if (44 + decoded.length * 2 >= file.size) return original;
-
-    const mixer = new OfflineAudioContext(1, decoded.length, SAMPLE_RATE);
-    const source = mixer.createBufferSource();
-    source.buffer = decoded;
-    source.connect(mixer.destination);
-    source.start();
-    const mono = await mixer.startRendering();
-    return { blob: encodeWav(mono.getChannelData(0)), mimeType: 'audio/wav' };
+    return await renderWav(decoded);
   } catch {
     return original;
   }
+}
+
+export async function convertAudioToWav(audio: PreparedAudio): Promise<PreparedAudio> {
+  try {
+    const decoder = new OfflineAudioContext(1, 1, SAMPLE_RATE);
+    return await renderWav(await decoder.decodeAudioData(await audio.blob.arrayBuffer()));
+  } catch {
+    throw new Error('No se pudo convertir este formato de audio. Prueba con un archivo MP3 o WAV.');
+  }
+}
+
+async function renderWav(decoded: AudioBuffer): Promise<PreparedAudio> {
+  const mixer = new OfflineAudioContext(1, decoded.length, SAMPLE_RATE);
+  const source = mixer.createBufferSource();
+  source.buffer = decoded;
+  source.connect(mixer.destination);
+  source.start();
+  const mono = await mixer.startRendering();
+  return { blob: encodeWav(mono.getChannelData(0)), mimeType: 'audio/wav' };
 }
 
 function encodeWav(samples: Float32Array): Blob {

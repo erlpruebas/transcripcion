@@ -27,22 +27,6 @@ jobs:
           node-version: '20'
           cache: npm
       - run: npm ci
-      - name: Generar configuración de ejecución
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          node --input-type=module <<'NODE'
-          import { randomBytes } from 'node:crypto';
-          import { writeFileSync } from 'node:fs';
-
-          const value = process.env.GEMINI_API_KEY?.trim();
-          if (!value) throw new Error('Configura el secreto GEMINI_API_KEY en GitHub Actions.');
-          const bytes = Buffer.from(value, 'utf8');
-          const mask = randomBytes(bytes.length);
-          const data = Buffer.from(bytes.map((byte, i) => byte ^ mask[i]));
-          const vault = { data: data.toString('base64'), mask: mask.toString('base64') };
-          writeFileSync('public/runtime-key.js', `window.__REESCRITOR_VAULT__ = ${JSON.stringify(vault)};\n`);
-          NODE
       - run: npm run build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

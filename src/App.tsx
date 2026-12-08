@@ -1,11 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { AudioLines, Check, ChevronDown, CircleAlert, Copy, Download, FileAudio, FileText, LoaderCircle, LockKeyhole, Moon, SlidersHorizontal, Sun, UploadCloud, X } from 'lucide-react';
-import { getApiKey } from './lib/apiKey';
+import { AudioLines, Check, ChevronDown, CircleAlert, Copy, Download, FileAudio, FileText, LoaderCircle, LockKeyhole, Moon, Settings, Share2, SlidersHorizontal, Sun, UploadCloud, X } from 'lucide-react';
+import { AdminDialog, SettingsDialog } from './AccessDialogs';
 import { AUDIO_ACCEPT, estimateDuration, isAudio, MB, prepareAudio } from './lib/audio';
+import { Backend, BackendError, loadAppConfig, type Usage } from './lib/backend';
 import { downloadFormats, parseMarkdown, toPlainText, type Block, type ExportFormat, type Inline } from './lib/exporters';
-import { transcribe, type Progress } from './lib/gemini';
-import { loadModelConfig, type ModelConfig, type ModelOption } from './lib/modelConfig';
-import { buildPrompt, type RewriteOptions } from './lib/prompt';
+import { loadModelConfig } from './lib/modelConfig';
+import {
+  clearOwnAccess, developmentAccess, getDeviceId, normalizeWord, providerNames, readInvitation, readOwnAccess,
+  saveInvitation, saveOwnAccess, transcribe, type Progress,
+} from './lib/providers';
+import type { RewriteOptions } from './lib/prompt';
+import { appUrl, copyLink } from './lib/share';
 
 const rewriteLabels: { key: keyof RewriteOptions; label: string }[] = [
   { key: 'removeFillers', label: 'Quitar muletillas y repeticiones' },
@@ -24,7 +29,7 @@ const phaseLabels = {
 };
 
 const numberFormat = new Intl.NumberFormat('es', { maximumFractionDigits: 1 });
-const missingKey = 'Falta configurar la clave de Gemini para poder transcribir el audio.';
+const missingKey = 'Añade una clave API en Configuración para transcribir el audio.';
 
 type Theme = 'light' | 'dark';
 
@@ -76,11 +81,15 @@ export default function App() {
     window.matchMedia(systemThemeQuery).matches ? 'dark' : 'light');
   const theme = themePreference ?? systemTheme;
   const themeAction = theme === 'dark' ? 'Activar tema claro' : 'Activar tema oscuro';
-  const [config, setConfig] = useState<ModelConfig | null>(null);
-  const [override, setOverride] = useState<ModelOption | null>(null);
-  const [showModels, setShowModels] = useState(() => window.location.hash === '#modelos');
-  const [keyAvailable, setKeyAvailable] = useState<boolean | null>(null);
-  const [configError, setConfigError] = useState('');
+  const [backend, setBackend] = useState<Backend | null>(null);
+  const [ownAccess, setOwnAccess] = useState(readOwnAccess);
+  const [invitation, setInvitation] = useState(readInvitation);
+  const [dialog, setDialog] = useState<'admin' | 'settings' | null>(() => window.location.hash === '#admin' ? 'admin' : null);
+  const [redeeming, setRedeeming] = useState(() => new URLSearchParams(window.location.search).has('acceso'));
+  const [invitationNotice, setInvitationNotice] = useState('');
+  const [shareNotice, setShareNotice] = useState('');
+  const [manualShare, setManualShare] = useState(false);
+  const access = ownAccess ?? invitation ?? developmentAccess();
   const [file, setFile] = useState<File | null>(null);
   const [metadata, setMetadata] = useState<{ file: File; duration: number | null } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -93,9 +102,12 @@ export default function App() {
   const [exportError, setExportError] = useState('');
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [result, setResult] = useState<{ markdown: string; title: string; file: File; cleanupFailed: boolean } | null>(null);
+  const [result, setResult] = useState<{
+    markdown: string; title: string; file: File; cleanupFailed: boolean; usage: Omit<Usage, 'event' | 'detail'>;
+  } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
+  const brandClicks = useRef({ count: 0, last: 0 });
   const busy = progress !== null && progress.phase !== 'done';
   const blocks = useMemo(() => result ? parseMarkdown(result.markdown) : [], [result]);
   const plainText = useMemo(() => toPlainText(blocks), [blocks]);
@@ -119,11 +131,60 @@ export default function App() {
   }, [themePreference]);
 
   useEffect(() => {
-    void loadModelConfig().then(setConfig, () => setConfigError('No se pudo cargar la configuración del modelo. Recarga la página para volver a intentarlo.'));
-    void getApiKey().then((key) => setKeyAvailable(Boolean(key)));
-    const updateHash = () => setShowModels(window.location.hash === '#modelos');
+    let active = true;
+    const rawWord = new URLSearchParams(window.location.search).get('acceso');
+    const cleanInvitation = () => {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('acceso') !== rawWord) return;
+      url.searchParams.delete('acceso');
+      window.history.replaceState(window.history.state, '', url);
+    };
+
+    async function initialize() {
+      const config = await loadAppConfig().catch(() => ({ scriptUrl: '', sheetUrl: '' }));
+      if (!active) return;
+      const server = new Backend(config);
+      setBackend(server);
+      if (rawWord === null) return;
+
+      const word = normalizeWord(rawWord);
+      try {
+        if (word && readInvitation()?.word === word) {
+          cleanInvitation();
+          return;
+        }
+        const redeemed = await server.redeem(word, getDeviceId());
+        if (!active) return;
+        try {
+          saveInvitation(redeemed);
+        } catch {
+          setInvitation(redeemed);
+          setInvitationNotice('Invitación activa durante esta sesión. El navegador no pudo guardarla para la próxima visita.');
+          return;
+        }
+        setInvitation(redeemed);
+        setInvitationNotice('Invitación activada.');
+        cleanInvitation();
+      } catch (issue) {
+        if (!active) return;
+        if (issue instanceof BackendError && issue.code === 'inactive_invitation') cleanInvitation();
+        const message = issue instanceof Error ? issue.message : 'No se pudo canjear la invitación.';
+        setInvitationNotice(message);
+      } finally {
+        if (active) setRedeeming(false);
+      }
+    }
+
+    void initialize();
+    const updateHash = () => {
+      if (window.location.hash === '#admin') setDialog('admin');
+      else setDialog((current) => current === 'admin' ? null : current);
+    };
     window.addEventListener('hashchange', updateHash);
-    return () => window.removeEventListener('hashchange', updateHash);
+    return () => {
+      active = false;
+      window.removeEventListener('hashchange', updateHash);
+    };
   }, []);
 
   useEffect(() => {
@@ -161,19 +222,30 @@ export default function App() {
   }
 
   async function generate() {
-    if (!file || !config || busy || !keyAvailable) return;
+    if (!file || busy || !access || redeeming) return;
     setProgress({ phase: 'preparing' });
     setError('');
     setExportError('');
     setCopied(false);
     const documentTitle = title.trim();
     try {
-      const key = await getApiKey();
-      if (!key) throw new Error(missingKey);
+      let model = '';
+      if (access.provider === 'gemini') {
+        const remote = backend?.config.scriptUrl ? await backend.publicConfig().catch(() => null) : null;
+        model = remote?.modelId || (access.source === 'invitation' ? access.modelId : '');
+        if (!model) {
+          const local = await loadModelConfig();
+          model = local.modelos[local.opcion].id;
+        }
+      }
       const audio = await prepareAudio(file, duration);
-      const model = config.modelos[override ?? config.opcion].id;
-      const generated = await transcribe(audio, model, key, buildPrompt(rewrite, documentTitle, terms), setProgress);
-      setResult({ ...generated, title: documentTitle, file });
+      const generated = await transcribe(audio, access, model, rewrite, documentTitle, terms, setProgress);
+      const usage = {
+        deviceId: getDeviceId(), provider: access.provider, model: generated.model,
+        word: access.source === 'invitation' ? access.word : undefined,
+      };
+      setResult({ ...generated, title: documentTitle, file, usage });
+      backend?.log({ ...usage, event: 'transcripcion', detail: duration === null ? '' : `${Math.round(duration)} s` });
     } catch (issue) {
       setProgress(null);
       setError(issue instanceof Error ? issue.message : 'No se pudo completar la transcripción.');
@@ -186,6 +258,7 @@ export default function App() {
     setExporting(true);
     try {
       await downloadFormats(requested, result.markdown, blocks, result.title, result.file.name);
+      for (const format of requested) backend?.log({ ...result.usage, event: 'descarga', detail: `.${format}` });
     } catch {
       setExportError('No se pudo preparar la descarga. Inténtalo de nuevo.');
     } finally {
@@ -217,6 +290,42 @@ export default function App() {
     }
   }
 
+  async function shareApp() {
+    const url = appUrl();
+    setShareNotice('');
+    setManualShare(false);
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Transcripción', url });
+        return;
+      } catch (issue) {
+        if (issue instanceof Error && issue.name === 'AbortError') return;
+      }
+    }
+    try {
+      await copyLink(url);
+      setShareNotice('Enlace copiado.');
+    } catch {
+      setManualShare(true);
+    }
+  }
+
+  function clickBrand() {
+    const now = Date.now();
+    const count = now - brandClicks.current.last < 1500 ? brandClicks.current.count + 1 : 1;
+    brandClicks.current = { count: count === 5 ? 0 : count, last: now };
+    if (count === 5) setDialog('admin');
+  }
+
+  function closeDialog() {
+    if (window.location.hash === '#admin') {
+      const url = new URL(window.location.href);
+      url.hash = '';
+      window.history.replaceState(window.history.state, '', url);
+    }
+    setDialog(null);
+  }
+
   const progressLabel = progress?.phase === 'uploading' && progress.processing
     ? 'Preparando audio en Gemini'
     : progress && phaseLabels[progress.phase];
@@ -224,10 +333,17 @@ export default function App() {
   return <>
     <header className="site-header">
       <div className="shell header-inner">
-        <div className="brand"><span className="brand-icon"><AudioLines size={22} /></span>Transcripción</div>
-        <button type="button" className="icon-button theme-toggle" aria-label={themeAction} title={themeAction} onClick={toggleTheme}>
-          {theme === 'dark' ? <Sun size={19} aria-hidden="true" /> : <Moon size={19} aria-hidden="true" />}
-        </button>
+        <button type="button" className="brand" onClick={clickBrand}><span className="brand-icon"><AudioLines size={22} aria-hidden="true" /></span>Transcripción</button>
+        <div className="header-actions">
+          <button type="button" className="icon-button header-button share-button" aria-label="Compartir" title="Compartir" onClick={() => void shareApp()}>
+            <Share2 size={18} aria-hidden="true" /><span>Compartir</span>
+          </button>
+          <button type="button" className="icon-button header-button" aria-label="Configuración" title="Configuración"
+            onClick={() => setDialog('settings')}><Settings size={19} aria-hidden="true" /></button>
+          <button type="button" className="icon-button header-button" aria-label={themeAction} title={themeAction} onClick={toggleTheme}>
+            {theme === 'dark' ? <Sun size={19} aria-hidden="true" /> : <Moon size={19} aria-hidden="true" />}
+          </button>
+        </div>
       </div>
     </header>
 
@@ -237,13 +353,13 @@ export default function App() {
         <p>Audio a texto limpio y bien estructurado</p>
       </div>
 
-      {showModels && config && <aside className="model-panel">
-        <label htmlFor="model">Modelo para esta sesión</label>
-        <select id="model" value={override ?? config.opcion} disabled={busy}
-          onChange={(event) => setOverride(Number(event.target.value) as ModelOption)}>
-          {Object.entries(config.modelos).map(([id, model]) => <option key={id} value={id}>{model.nombre}</option>)}
-        </select>
-      </aside>}
+      {(redeeming || invitationNotice) && <div className="message notice page-message" role="status">
+        <span>{redeeming ? 'Comprobando invitación…' : invitationNotice}</span>
+        {!redeeming && <button type="button" className="link-button" onClick={() => setDialog('settings')}>Configuración</button>}
+      </div>}
+      {(shareNotice || manualShare) && <p className="message notice page-message" role="status">
+        {manualShare ? <span>Copia este enlace para compartir <a href={appUrl()}>{appUrl()}</a></span> : shareNotice}
+      </p>}
 
       <div className="workspace">
         <div className="input-column">
@@ -299,13 +415,13 @@ export default function App() {
               </fieldset>
             </details>
 
-            {(error || configError || keyAvailable === false) && <p className="message error" role="alert"><CircleAlert size={18} /><span>{error || configError || missingKey}</span></p>}
-            <button type="button" className="primary generate" onClick={() => void generate()} disabled={!file || !config || !keyAvailable || busy}>
+            {(error || (!access && !redeeming)) && <p className="message error" role="alert"><CircleAlert size={18} /><span>{error || missingKey}</span></p>}
+            <button type="button" className="primary generate" onClick={() => void generate()} disabled={!file || !access || redeeming || busy}>
               {busy ? <LoaderCircle size={19} className="spin" /> : <AudioLines size={19} />}
               {busy ? 'Procesando audio…' : 'Transcribir audio'}
             </button>
           </section>
-          <p className="privacy"><LockKeyhole size={15} /> El audio se envía a Gemini para procesarlo.</p>
+          {access && <p className="privacy"><LockKeyhole size={15} /> El audio se envía a {providerNames[access.provider]} para procesarlo.</p>}
         </div>
 
         <section className="card result-card" aria-labelledby="result-title" aria-busy={busy}>
@@ -356,5 +472,9 @@ export default function App() {
         </section>
       </div>
     </main>
+    {dialog === 'settings' && <SettingsDialog access={access} close={closeDialog}
+      save={(key) => setOwnAccess(saveOwnAccess(key))}
+      clear={() => { clearOwnAccess(); setOwnAccess(null); }} />}
+    {dialog === 'admin' && <AdminDialog backend={backend} close={closeDialog} />}
   </>;
 }

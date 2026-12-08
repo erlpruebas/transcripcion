@@ -29,7 +29,7 @@ export function buildPrompt(options: RewriteOptions, title: string, terms: strin
   }
 
   if (title.trim() && options.headings && !options.literal) {
-    instructions.push(`Usa este título para el encabezado principal: ${JSON.stringify(title.trim())}.`);
+    instructions.push(`Usa este título como referencia para el encabezado principal y redáctalo en el idioma de la transcripción: ${JSON.stringify(title.trim())}.`);
   }
   if (terms.trim()) {
     instructions.push(`Usa estas grafías como referencia cuando los términos aparezcan en el audio: ${JSON.stringify(terms.trim())}.`);
