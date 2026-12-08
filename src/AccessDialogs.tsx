@@ -35,6 +35,7 @@ export function HelpDialog({ close }: { close: () => void }) {
         <li><strong>Elige el estilo:</strong> marca las casillas para quitar muletillas, organizar en párrafos o añadir títulos, o elige <em>Transcripción exacta literal</em>. En <em>Contexto opcional</em> puedes añadir nombres propios o términos clave para mejorar la precisión.</li>
         <li><strong>Descarga o copia:</strong> revisa el texto en la vista previa y descárgalo en Word (<code>.docx</code>), PDF (<code>.pdf</code>), Markdown (<code>.md</code>) o texto plano (<code>.txt</code>), o cópialo al portapapeles.</li>
         <li><strong>Clave propia:</strong> si no tienes una invitación activa, puedes usar tu propia clave API de Gemini, Groq, OpenAI u OpenRouter desde el icono de <em>Configuración</em>.</li>
+        <li><strong>Enseñar datos:</strong> dentro de <em>Configuración</em> puedes activar esta casilla si quieres ver debajo de cada transcripción el consumo técnico de tokens y el coste aproximado en euros.</li>
       </ol>
       <section className="dedication" aria-labelledby="dedication-heading">
         <h3 id="dedication-heading">Dedicación</h3>
