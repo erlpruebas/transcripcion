@@ -1,4 +1,5 @@
 import { MB, toBase64, type PreparedAudio } from './audio';
+import { SYSTEM_INSTRUCTION } from './prompt';
 
 const API = 'https://generativelanguage.googleapis.com';
 
@@ -129,7 +130,8 @@ export async function transcribe(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }, media] }],
+          systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
+          contents: [{ parts: [media, { text: prompt }] }],
           generationConfig: { maxOutputTokens: 65536, temperature: 0.2 },
         }),
       });
