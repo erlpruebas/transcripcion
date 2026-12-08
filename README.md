@@ -1,6 +1,6 @@
 # Transcripción
 
-Convierte audio en texto con Gemini, Groq, OpenRouter u OpenAI y descarga el resultado en Word, Markdown o texto plano. Puedes canjear una invitación o guardar tu propia clave API en Configuración.
+Convierte audio en texto con Gemini, Groq, OpenRouter u OpenAI y descarga el resultado en Word (.docx), PDF (.pdf), Markdown (.md) o texto plano (.txt). Puedes canjear una invitación o guardar tu propia clave API en Configuración.
 
 ## Conectar Google Sheets
 

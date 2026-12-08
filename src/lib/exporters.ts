@@ -3,7 +3,7 @@ export type Block =
   | { kind: 'heading'; level: 1 | 2 | 3; runs: Inline[] }
   | { kind: 'paragraph'; runs: Inline[] }
   | { kind: 'list'; items: Inline[][] };
-export type ExportFormat = 'docx' | 'md' | 'txt';
+export type ExportFormat = 'docx' | 'pdf' | 'md' | 'txt';
 
 function parseInline(text: string): Inline[] {
   const emphasis = /\*\*\*([^*\n]+)\*\*\*|\*\*(.+?)\*\*|\*([^*\n]+)\*/g;
@@ -60,6 +60,14 @@ export function parseMarkdown(markdown: string): Block[] {
 }
 
 const plainRuns = (runs: Inline[]) => runs.map((run) => run.text).join('');
+const documentDate = () => new Intl.DateTimeFormat('es', { dateStyle: 'long' }).format();
+
+function blocksAfterTitle(blocks: Block[], title: string): Block[] {
+  const first = blocks[0];
+  return first?.kind === 'heading' && first.level === 1 && plainRuns(first.runs) === title
+    ? blocks.slice(1)
+    : blocks;
+}
 
 export function toPlainText(blocks: Block[]): string {
   return blocks.map((block) => block.kind === 'list'
@@ -72,16 +80,13 @@ async function wordDocument(blocks: Block[], title: string): Promise<Blob> {
   const levels = { 1: HeadingLevel.HEADING_1, 2: HeadingLevel.HEADING_2, 3: HeadingLevel.HEADING_3 };
   const textRuns = (runs: Inline[]) => runs.map(({ text, bold, italic }) => new TextRun({ text, bold, italics: italic }));
   const children: InstanceType<typeof Paragraph>[] = [];
-  const first = blocks[0];
-  const hasSameTitle = first?.kind === 'heading' && first.level === 1 && plainRuns(first.runs) === title;
-
   if (title) children.push(new Paragraph({ text: title, heading: HeadingLevel.TITLE }));
   children.push(new Paragraph({
-    children: [new TextRun({ text: new Intl.DateTimeFormat('es', { dateStyle: 'long' }).format(), color: '555555' })],
+    children: [new TextRun({ text: documentDate(), color: '555555' })],
     spacing: { after: 300 },
   }));
 
-  for (const block of hasSameTitle ? blocks.slice(1) : blocks) {
+  for (const block of blocksAfterTitle(blocks, title)) {
     if (block.kind === 'list') {
       children.push(...block.items.map((runs) => new Paragraph({ children: textRuns(runs), bullet: { level: 0 } })));
     } else {
@@ -102,12 +107,85 @@ async function wordDocument(blocks: Block[], title: string): Promise<Blob> {
   }));
 }
 
+function pdfText(text: string): string {
+  // Helvetica uses WinAnsi. Keep Spanish letters and punctuation such as «», ¡ and ¿.
+  return text.normalize('NFC')
+    .replace(/[–—−]/gu, '-')
+    .replace(/…/gu, '...')
+    .replace(/[‘’]/gu, "'")
+    .replace(/[“”]/gu, '"')
+    .replace(/\s/gu, ' ')
+    .replace(/[^ -~\u00A1-\u00FF€ŒœŠšŸŽž]/gu, '?');
+}
+
+async function pdfDocument(blocks: Block[], title: string): Promise<Blob> {
+  const { jsPDF } = await import('jspdf');
+  const pdf = new jsPDF({ format: 'a4', unit: 'mm', compress: true });
+  pdf.setProperties({ title: pdfText(title || 'Transcripción') });
+  const margin = 20;
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const bottom = pageHeight - margin;
+  const headingSizes = { 1: 18, 2: 15, 3: 12.5 };
+  let y = margin;
+
+  function writeText(text: string, {
+    size = 11, bold = false, color = 30, gap = 3, bullet = false,
+  } = {}) {
+    pdf.setFont('helvetica', bold ? 'bold' : 'normal');
+    pdf.setFontSize(size);
+    pdf.setTextColor(color);
+    const lineHeight = pdf.getLineHeight() / pdf.internal.scaleFactor;
+    const x = margin + (bullet ? 5 : 0);
+    const lines: string[] = pdf.splitTextToSize(pdfText(text), pageWidth - margin - x);
+
+    for (const [index, line] of lines.entries()) {
+      if (y + lineHeight > bottom) {
+        pdf.addPage();
+        y = margin;
+      }
+      if (bullet && index === 0) pdf.text('•', margin, y, { baseline: 'top' });
+      pdf.text(line, x, y, { baseline: 'top' });
+      y += lineHeight;
+    }
+    y += gap;
+  }
+
+  if (title) writeText(title, { size: 23, bold: true, gap: 2 });
+  writeText(documentDate(), { size: 10, color: 95, gap: 7 });
+
+  for (const block of blocksAfterTitle(blocks, title)) {
+    if (block.kind === 'list') {
+      for (const item of block.items) writeText(plainRuns(item), { bullet: true, gap: 1 });
+      y += 2;
+    } else if (block.kind === 'heading') {
+      writeText(plainRuns(block.runs), { size: headingSizes[block.level], bold: true, gap: 2 });
+    } else {
+      writeText(plainRuns(block.runs));
+    }
+  }
+
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(9);
+  pdf.setTextColor(105);
+  for (let page = 1; page <= pdf.getNumberOfPages(); page++) {
+    pdf.setPage(page);
+    pdf.text(String(page), pageWidth / 2, pageHeight - margin / 2, { align: 'center' });
+  }
+  return pdf.output('blob');
+}
+
 export async function downloadFormats(formats: ExportFormat[], markdown: string, blocks: Block[], title: string, sourceName: string) {
   const filename = (title || sourceName.replace(/\.[^.]+$/, '')).replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').replace(/[. ]+$/, '').slice(0, 100) || 'transcripcion';
-  const word = formats.includes('docx') ? await wordDocument(blocks, title) : null;
+  const [docx, pdf] = await Promise.all([
+    formats.includes('docx') ? wordDocument(blocks, title) : null,
+    formats.includes('pdf') ? pdfDocument(blocks, title) : null,
+  ]);
+  const documents = { docx, pdf };
 
   for (const format of formats) {
-    const blob = format === 'docx' && word ? word : new Blob(
+    const generated = format === 'docx' || format === 'pdf' ? documents[format] : null;
+    const blob = generated ?? new Blob(
       [format === 'md' ? markdown : toPlainText(blocks)],
       { type: format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8' },
     );

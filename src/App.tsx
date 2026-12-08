@@ -20,7 +20,8 @@ const rewriteLabels: { key: keyof RewriteOptions; label: string }[] = [
 ];
 
 const formats: { id: ExportFormat; label: string }[] = [
-  { id: 'docx', label: 'Word' }, { id: 'md', label: 'Markdown' }, { id: 'txt', label: 'Texto plano' },
+  { id: 'docx', label: 'Word' }, { id: 'pdf', label: 'PDF' },
+  { id: 'md', label: 'Markdown' }, { id: 'txt', label: 'Texto plano' },
 ];
 
 const phaseLabels = {
