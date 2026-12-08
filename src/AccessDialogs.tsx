@@ -27,6 +27,28 @@ function ErrorMessage({ text }: { text: string }) {
   return text && <p className="message error" role="alert"><CircleAlert size={18} /><span>{text}</span></p>;
 }
 
+export function HelpDialog({ close }: { close: () => void }) {
+  return <Modal title="Ayuda" close={close}>
+    <div className="help-content">
+      <ol className="help-steps">
+        <li><strong>Sube tu audio:</strong> arrastra o selecciona un archivo MP3, nota de voz (M4A, OGG, OPUS, WAV, WebM, AAC o FLAC). Funciona tanto en móvil como en ordenador.</li>
+        <li><strong>Elige el estilo:</strong> marca las casillas para quitar muletillas, organizar en párrafos o añadir títulos, o elige <em>Transcripción exacta literal</em>. En <em>Contexto opcional</em> puedes añadir nombres propios o términos clave para mejorar la precisión.</li>
+        <li><strong>Descarga o copia:</strong> revisa el texto en la vista previa y descárgalo en Word (<code>.docx</code>), Markdown (<code>.md</code>) o texto plano (<code>.txt</code>), o cópialo al portapapeles.</li>
+        <li><strong>Clave propia:</strong> si no tienes una invitación activa, puedes usar tu propia clave API de Gemini, Groq, OpenAI u OpenRouter desde el icono de <em>Configuración</em>.</li>
+      </ol>
+      <section className="dedication" aria-labelledby="dedication-heading">
+        <h3 id="dedication-heading">Dedicación</h3>
+        <p>
+          Que, gracias a las virtudes acumuladas,<br />
+          todo el sufrimiento desaparezca de inmediato,<br />
+          todos los seres disfruten de alegría y felicidad,<br />
+          y el Dharma sagrado florezca sin cesar.
+        </p>
+      </section>
+    </div>
+  </Modal>;
+}
+
 export function SettingsDialog({ access, close, save, clear }: {
   access: Access | null; close: () => void; save: (key: string) => void; clear: () => void;
 }) {

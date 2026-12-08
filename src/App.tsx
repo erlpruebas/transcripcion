@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { AudioLines, Check, ChevronDown, CircleAlert, Copy, Download, FileAudio, FileText, LoaderCircle, LockKeyhole, Moon, Settings, Share2, SlidersHorizontal, Sun, UploadCloud, X } from 'lucide-react';
-import { AdminDialog, SettingsDialog } from './AccessDialogs';
+import { AudioLines, Check, ChevronDown, CircleAlert, Copy, Download, FileAudio, FileText, HelpCircle, LoaderCircle, LockKeyhole, Moon, Settings, Share2, SlidersHorizontal, Sun, UploadCloud, X } from 'lucide-react';
+import { AdminDialog, HelpDialog, SettingsDialog } from './AccessDialogs';
 import { AUDIO_ACCEPT, estimateDuration, isAudio, MB, prepareAudio } from './lib/audio';
 import { Backend, BackendError, loadAppConfig, type Usage } from './lib/backend';
 import { downloadFormats, parseMarkdown, toPlainText, type Block, type ExportFormat, type Inline } from './lib/exporters';
@@ -105,7 +105,7 @@ export default function App() {
   const [backend, setBackend] = useState<Backend | null>(null);
   const [ownAccess, setOwnAccess] = useState(readOwnAccess);
   const [invitation, setInvitation] = useState(readInvitation);
-  const [dialog, setDialog] = useState<'admin' | 'settings' | null>(() => window.location.hash === '#admin' ? 'admin' : null);
+  const [dialog, setDialog] = useState<'admin' | 'settings' | 'help' | null>(() => window.location.hash === '#admin' ? 'admin' : null);
   const [redeeming, setRedeeming] = useState(() => new URLSearchParams(window.location.search).has('acceso'));
   const [invitationNotice, setInvitationNotice] = useState('');
   const [shareNotice, setShareNotice] = useState('');
@@ -369,6 +369,8 @@ export default function App() {
           <button type="button" className="icon-button header-button share-button" aria-label="Compartir" title="Compartir" onClick={() => void shareApp()}>
             <Share2 size={18} aria-hidden="true" /><span>Compartir</span>
           </button>
+          <button type="button" className="icon-button header-button" aria-label="Ayuda" title="Ayuda"
+            onClick={() => setDialog('help')}><HelpCircle size={19} aria-hidden="true" /></button>
           <button type="button" className="icon-button header-button" aria-label="Configuración" title="Configuración"
             onClick={() => setDialog('settings')}><Settings size={19} aria-hidden="true" /></button>
           <button type="button" className="icon-button header-button" aria-label={themeAction} title={themeAction} onClick={toggleTheme}>
@@ -507,6 +509,7 @@ export default function App() {
         </section>
       </div>
     </main>
+    {dialog === 'help' && <HelpDialog close={closeDialog} />}
     {dialog === 'settings' && <SettingsDialog access={access} close={closeDialog}
       save={(key) => setOwnAccess(saveOwnAccess(key))}
       clear={() => { clearOwnAccess(); setOwnAccess(null); }} />}

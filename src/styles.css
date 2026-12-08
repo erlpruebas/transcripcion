@@ -242,6 +242,12 @@ body:has(.modal[open]) { overflow: hidden; }
 .admin-records li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
 .admin-records li .modal-actions { margin: 0; }
 .clipboard-field { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; }
+.help-content { display: grid; gap: 18px; }
+.help-steps { margin: 0; padding-left: 20px; display: grid; gap: 10px; font-size: .92rem; line-height: 1.55; color: var(--ink); }
+.help-steps code { font-size: .84em; padding: 1px 5px; border-radius: 5px; background: var(--result-bg); border: 1px solid var(--line); }
+.dedication { margin-top: 4px; padding: 16px 18px; border-radius: 12px; background: var(--result-bg); border: 1px solid var(--line); text-align: center; }
+.dedication h3 { font-family: var(--serif); font-size: 1.05rem; font-weight: 400; color: var(--green); margin-bottom: 8px; }
+.dedication p { font-family: var(--serif); font-style: italic; font-size: .96rem; line-height: 1.65; color: var(--subtle); }
 
 @media (max-width: 780px) {
   .shell { width: min(560px, calc(100% - 32px)); }
