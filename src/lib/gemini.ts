@@ -14,6 +14,12 @@ interface RemoteFile {
 }
 
 interface Generation {
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    thoughtsTokenCount?: number;
+    totalTokenCount?: number;
+  };
   promptFeedback?: { blockReason?: string };
   candidates?: Array<{
     finishReason?: string;
@@ -109,10 +115,11 @@ export async function transcribe(
   key: string,
   prompt: string,
   report: (progress: Progress) => void,
-): Promise<{ markdown: string; cleanupFailed: boolean }> {
+): Promise<{ markdown: string; cleanupFailed: boolean; usageMetadata?: Generation['usageMetadata'] }> {
   let remoteFile: RemoteFile | undefined;
   let cleanupFailed = false;
   let markdown: string;
+  let usageMetadata: Generation['usageMetadata'];
 
   try {
     let media;
@@ -136,6 +143,7 @@ export async function transcribe(
         }),
       });
     const result: Generation = await response.json();
+    usageMetadata = result.usageMetadata;
     const candidate = result.candidates?.[0];
     if (candidate?.finishReason === 'MAX_TOKENS') {
       throw new Error('La transcripción superó el límite de texto de Gemini. Divide el audio en archivos más cortos.');
@@ -158,5 +166,5 @@ export async function transcribe(
   }
 
   report({ phase: 'done' });
-  return { markdown, cleanupFailed };
+  return { markdown, cleanupFailed, usageMetadata };
 }

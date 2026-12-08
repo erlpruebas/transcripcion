@@ -41,11 +41,12 @@ export function estimateDuration(file: File): Promise<number | null> {
 export interface PreparedAudio {
   blob: Blob;
   mimeType: string;
+  durationSeconds?: number;
 }
 
 export async function prepareAudio(file: File, duration: number | null): Promise<PreparedAudio> {
   const type = mimeType(file);
-  const original = { blob: file, mimeType: type };
+  const original = { blob: file, mimeType: type, durationSeconds: duration ?? undefined };
   if (file.size <= 15 * MB || !['audio/wav', 'audio/aiff', 'audio/flac'].includes(type)) return original;
   if (duration !== null && 44 + Math.ceil(duration * SAMPLE_RATE) * 2 >= file.size) return original;
 
@@ -75,7 +76,7 @@ async function renderWav(decoded: AudioBuffer): Promise<PreparedAudio> {
   source.connect(mixer.destination);
   source.start();
   const mono = await mixer.startRendering();
-  return { blob: encodeWav(mono.getChannelData(0)), mimeType: 'audio/wav' };
+  return { blob: encodeWav(mono.getChannelData(0)), mimeType: 'audio/wav', durationSeconds: mono.duration };
 }
 
 function encodeWav(samples: Float32Array): Blob {

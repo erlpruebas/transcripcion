@@ -1,3 +1,27 @@
+const lastWordKey = 'transcripcion-ultima-palabra';
+let lastWord: string | undefined;
+let storageWriteFailed = false;
+
+export function readLastWord() {
+  if (storageWriteFailed) return lastWord;
+  try {
+    return localStorage.getItem(lastWordKey) || undefined;
+  } catch {
+    return lastWord;
+  }
+}
+
+export function saveLastWord(word?: string) {
+  lastWord = word;
+  try {
+    if (word) localStorage.setItem(lastWordKey, word);
+    else localStorage.removeItem(lastWordKey);
+    storageWriteFailed = false;
+  } catch {
+    storageWriteFailed = true;
+  }
+}
+
 export function appUrl(word?: string) {
   const url = new URL(window.location.href);
   url.search = '';

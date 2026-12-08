@@ -7,10 +7,10 @@ import { downloadFormats, parseMarkdown, toPlainText, type Block, type ExportFor
 import { loadModelConfig } from './lib/modelConfig';
 import {
   clearOwnAccess, developmentAccess, getDeviceId, normalizeWord, providerNames, readInvitation, readOwnAccess,
-  saveInvitation, saveOwnAccess, transcribe, type Progress,
+  saveInvitation, saveOwnAccess, transcribe, type Progress, type UsageMetrics,
 } from './lib/providers';
 import type { RewriteOptions } from './lib/prompt';
-import { appUrl, copyLink } from './lib/share';
+import { appUrl, copyLink, readLastWord } from './lib/share';
 
 const rewriteLabels: { key: keyof RewriteOptions; label: string }[] = [
   { key: 'removeFillers', label: 'Quitar muletillas y repeticiones' },
@@ -29,6 +29,10 @@ const phaseLabels = {
 };
 
 const numberFormat = new Intl.NumberFormat('es', { maximumFractionDigits: 1 });
+const euroFormat = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
+const smallEuroFormat = new Intl.NumberFormat('es-ES', {
+  style: 'currency', currency: 'EUR', minimumFractionDigits: 3, maximumFractionDigits: 3,
+});
 const missingKey = 'Añade una clave API en Configuración para transcribir el audio.';
 
 type Theme = 'light' | 'dark';
@@ -56,6 +60,23 @@ function formatDuration(seconds: number): string {
 
 function formatSize(bytes: number): string {
   return bytes >= MB ? `${numberFormat.format(bytes / MB)} MB` : `${numberFormat.format(bytes / 1024)} KB`;
+}
+
+function formatUsage({ inputTokens, outputTokens, totalTokens, estimatedCostEur }: UsageMetrics): string {
+  const count = (value?: number) => value === undefined ? '—' : numberFormat.format(value);
+  const tokens = inputTokens === undefined && outputTokens === undefined && totalTokens === undefined
+    ? 'Tokens no disponibles'
+    : `Tokens: ${count(totalTokens)} total (${count(inputTokens)} entrada / ${count(outputTokens)} salida)`;
+  if (estimatedCostEur === undefined) return `${tokens} · Coste no disponible`;
+  if (estimatedCostEur > 0 && estimatedCostEur < 0.0005) {
+    return `${tokens} · Coste aprox. < ${smallEuroFormat.format(0.001)}`;
+  }
+  if (estimatedCostEur > 0 && estimatedCostEur < 0.01) {
+    const threshold = `< ${euroFormat.format(0.01)}`;
+    const amount = estimatedCostEur < 0.0095 ? ` (${smallEuroFormat.format(estimatedCostEur)})` : '';
+    return `${tokens} · Coste aprox. ${threshold}${amount}`;
+  }
+  return `${tokens} · Coste aprox. ${euroFormat.format(estimatedCostEur)}`;
 }
 
 function renderRuns(runs: Inline[]) {
@@ -88,7 +109,7 @@ export default function App() {
   const [redeeming, setRedeeming] = useState(() => new URLSearchParams(window.location.search).has('acceso'));
   const [invitationNotice, setInvitationNotice] = useState('');
   const [shareNotice, setShareNotice] = useState('');
-  const [manualShare, setManualShare] = useState(false);
+  const [manualShare, setManualShare] = useState('');
   const access = ownAccess ?? invitation ?? developmentAccess();
   const [file, setFile] = useState<File | null>(null);
   const [metadata, setMetadata] = useState<{ file: File; duration: number | null } | null>(null);
@@ -103,9 +124,11 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [result, setResult] = useState<{
-    markdown: string; title: string; file: File; cleanupFailed: boolean; usage: Omit<Usage, 'event' | 'detail'>;
+    markdown: string; title: string; file: File; cleanupFailed: boolean; metrics: UsageMetrics;
+    usage: Omit<Usage, 'event' | 'detail'>;
   } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const durationRequest = useRef<{ file: File; promise: Promise<number | null> } | null>(null);
   const dragDepth = useRef(0);
   const brandClicks = useRef({ count: 0, last: 0 });
   const busy = progress !== null && progress.phase !== 'done';
@@ -190,10 +213,10 @@ export default function App() {
   useEffect(() => {
     if (!file) return;
     let active = true;
-    void estimateDuration(file).then((value) => {
+    const promise = estimateDuration(file).catch(() => null);
+    durationRequest.current = { file, promise };
+    void promise.then((value) => {
       if (active) setMetadata({ file, duration: value });
-    }, () => {
-      if (active) setMetadata({ file, duration: null });
     });
     return () => { active = false; };
   }, [file]);
@@ -238,14 +261,22 @@ export default function App() {
           model = local.modelos[local.opcion].id;
         }
       }
-      const audio = await prepareAudio(file, duration);
+      const request = durationRequest.current;
+      const audioDuration = access.provider === 'openai' && duration === null && request?.file === file
+        ? await request.promise
+        : duration;
+      const audio = await prepareAudio(file, audioDuration);
       const generated = await transcribe(audio, access, model, rewrite, documentTitle, terms, setProgress);
       const usage = {
         deviceId: getDeviceId(), provider: access.provider, model: generated.model,
         word: access.source === 'invitation' ? access.word : undefined,
       };
       setResult({ ...generated, title: documentTitle, file, usage });
-      backend?.log({ ...usage, event: 'transcripcion', detail: duration === null ? '' : `${Math.round(duration)} s` });
+      const detail = [
+        audio.durationSeconds === undefined ? '' : `${Math.round(audio.durationSeconds)} s`,
+        formatUsage(generated.metrics),
+      ].filter(Boolean).join(' · ');
+      backend?.log({ ...usage, event: 'transcripcion', detail });
     } catch (issue) {
       setProgress(null);
       setError(issue instanceof Error ? issue.message : 'No se pudo completar la transcripción.');
@@ -291,9 +322,9 @@ export default function App() {
   }
 
   async function shareApp() {
-    const url = appUrl();
+    const url = appUrl(readLastWord() ?? invitation?.word);
     setShareNotice('');
-    setManualShare(false);
+    setManualShare('');
     if (navigator.share) {
       try {
         await navigator.share({ title: 'Transcripción', url });
@@ -306,7 +337,7 @@ export default function App() {
       await copyLink(url);
       setShareNotice('Enlace copiado.');
     } catch {
-      setManualShare(true);
+      setManualShare(url);
     }
   }
 
@@ -358,7 +389,7 @@ export default function App() {
         {!redeeming && <button type="button" className="link-button" onClick={() => setDialog('settings')}>Configuración</button>}
       </div>}
       {(shareNotice || manualShare) && <p className="message notice page-message" role="status">
-        {manualShare ? <span>Copia este enlace para compartir <a href={appUrl()}>{appUrl()}</a></span> : shareNotice}
+        {manualShare ? <span>Copia este enlace para compartir <a href={manualShare}>{manualShare}</a></span> : shareNotice}
       </p>}
 
       <div className="workspace">
@@ -440,7 +471,11 @@ export default function App() {
                 : <p>El tiempo de espera depende de la duración del audio.</p>}
             </div> : result ? <>
               <Preview blocks={blocks} />
-              <p className="document-stats">{numberFormat.format(wordCount)} {wordCount === 1 ? 'palabra' : 'palabras'}{duration !== null && <> · Aprox. {formatDuration(duration)} de audio</>}</p>
+              <p className="document-stats">
+                {numberFormat.format(wordCount)} {wordCount === 1 ? 'palabra' : 'palabras'}
+                {duration !== null && <> · Aprox. {formatDuration(duration)} de audio</>}
+                {' · '}{formatUsage(result.metrics)}
+              </p>
               {result.cleanupFailed && <p className="message notice" role="status"><CircleAlert size={18} /><span>No se pudo confirmar la eliminación de la copia temporal en Gemini.</span></p>}
             </> : <div className="empty-state">
               <span className="empty-icon"><FileText size={31} strokeWidth={1.4} /></span>

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { CircleAlert, X } from 'lucide-react';
-import { Backend, BackendError, type AdminStatus } from './lib/backend';
+import { Backend, BackendError, type AccessWord, type AdminStatus } from './lib/backend';
 import type { ModelOption } from './lib/modelConfig';
-import { detectProvider, providerNames, type Access } from './lib/providers';
-import { appUrl, copyLink } from './lib/share';
+import { detectProvider, normalizeWord, providerNames, type Access } from './lib/providers';
+import { appUrl, copyLink, readLastWord, saveLastWord } from './lib/share';
 
 function Modal({ title, wide, close, children }: { title: string; wide?: boolean; close: () => void; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -139,7 +139,12 @@ export function AdminDialog({ backend, close }: { backend: Backend | null; close
     setNotice('');
     try {
       if (mutation) await mutation(backend);
-      setStatus(await backend.adminStatus(password));
+      const next = await backend.adminStatus(password);
+      const lastWord = readLastWord();
+      if (!next.words.some((entry) => entry.active && entry.word === lastWord)) {
+        saveLastWord(next.words.find((entry) => entry.active)?.word);
+      }
+      setStatus(next);
       return true;
     } catch (issue) {
       if (issue instanceof BackendError && issue.code === 'unauthorized') {
@@ -158,14 +163,29 @@ export function AdminDialog({ backend, close }: { backend: Backend | null; close
     if (password) void update();
   }
 
+  function updateWord(entry: Pick<AccessWord, 'word' | 'note' | 'active'>) {
+    const word = normalizeWord(entry.word);
+    return update(async (server) => {
+      await server.upsertWord(password, { ...entry, word });
+      if (entry.active) saveLastWord(word);
+      else if (readLastWord() === word) {
+        saveLastWord(status?.words.find((item) => item.active && item.word !== word)?.word);
+      }
+    });
+  }
+
   async function copyInvitation(value: string) {
+    setPending(true);
     setNotice('');
     setError('');
     try {
       await copyLink(appUrl(value));
+      saveLastWord(value);
       setNotice(`Enlace de «${value}» copiado.`);
     } catch {
       setError(`Copia este enlace de invitación manualmente: ${appUrl(value)}`);
+    } finally {
+      setPending(false);
     }
   }
 
@@ -194,7 +214,7 @@ export function AdminDialog({ backend, close }: { backend: Backend | null; close
         {section === 'Palabras clave' && <>
           <form className="modal-form admin-form" onSubmit={async (event) => {
             event.preventDefault();
-            if (await update((server) => server.upsertWord(password, { word, note, active: true }))) {
+            if (await updateWord({ word, note, active: true })) {
               setWord('');
               setNote('');
             }
@@ -208,9 +228,10 @@ export function AdminDialog({ backend, close }: { backend: Backend | null; close
           <ul className="admin-records">{status.words.map((entry) => <li key={entry.word}>
             <div><strong>{entry.word}</strong><p>{entry.active ? 'Activa' : 'Cancelada'}{entry.note && ` · ${entry.note}`}</p></div>
             <div className="modal-actions">
-              <button type="button" className="secondary" onClick={() => void copyInvitation(entry.word)}>Copiar enlace</button>
+              <button type="button" className="secondary" disabled={pending || !entry.active}
+                onClick={() => void copyInvitation(entry.word)}>Copiar enlace</button>
               <button type="button" className="secondary" disabled={pending}
-                onClick={() => void update((server) => server.upsertWord(password, { ...entry, active: !entry.active }))}>
+                onClick={() => void updateWord({ ...entry, active: !entry.active })}>
                 {entry.active ? 'Cancelar' : 'Activar'}
               </button>
             </div>
