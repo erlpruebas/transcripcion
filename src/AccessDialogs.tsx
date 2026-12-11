@@ -3,7 +3,7 @@ import { CircleAlert, X } from 'lucide-react';
 import { Backend, BackendError, type AccessWord, type AdminStatus } from './lib/backend';
 import type { ModelOption } from './lib/modelConfig';
 import { detectProvider, normalizeWord, providerNames, type Access } from './lib/providers';
-import { appUrl, copyLink, readLastWord, saveLastWord } from './lib/share';
+import { appUrl, copyLink, readLastInvitation, saveLastInvitation } from './lib/share';
 
 function Modal({ title, wide, close, children }: { title: string; wide?: boolean; close: () => void; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -59,7 +59,7 @@ export function SettingsDialog({ access, showMetrics, onToggleMetrics, close, sa
   const [notice, setNotice] = useState('');
   const provider = detectProvider(key);
   const currentProvider = access && providerNames[access.provider];
-  const status = access?.source === 'invitation' ? `Invitación activa · ${access.word} · ${currentProvider}`
+  const status = access?.source === 'invitation' ? `Invitación · ${access.word} · ${access.name} · ${access.memberId}`
     : access ? `${access.source === 'own' ? 'Clave propia' : 'Clave de desarrollo local'} · ${currentProvider}` : 'Sin clave API';
 
   function update(operation: () => void, message: string) {
@@ -102,7 +102,7 @@ export function SettingsDialog({ access, showMetrics, onToggleMetrics, close, sa
   </Modal>;
 }
 
-const sections = ['Estadísticas', 'Palabras clave', 'Claves API', 'Modelo de Gemini'] as const;
+const sections = ['Estadísticas', 'Palabras clave', 'Personas', 'Claves antiguas', 'Modelo de Gemini'] as const;
 const modelOptions: Record<ModelOption, string> = {
   1: 'gemini-4-hydrogen', 2: 'gemini-3.8-flash', 3: 'gemini-3.5-flash-lite', 4: 'gemini-4-neon',
 };
@@ -155,10 +155,6 @@ export function AdminDialog({ backend, close }: { backend: Backend | null; close
   const [notice, setNotice] = useState('');
   const [word, setWord] = useState('');
   const [note, setNote] = useState('');
-  const [label, setLabel] = useState('');
-  const [key, setKey] = useState('');
-  const [activate, setActivate] = useState(false);
-  const provider = detectProvider(key);
   const sheetUrl = sheetLink(backend?.config.sheetUrl ?? '') ?? sheetLink(status?.sheetUrl ?? '');
 
   async function update(mutation?: (server: Backend) => Promise<unknown>) {
@@ -169,10 +165,10 @@ export function AdminDialog({ backend, close }: { backend: Backend | null; close
     try {
       if (mutation) await mutation(backend);
       const next = await backend.adminStatus(password);
-      const lastWord = readLastWord();
-      if (!next.words.some((entry) => entry.active && entry.word === lastWord)) {
-        saveLastWord(next.words.find((entry) => entry.active)?.word);
-      }
+      const last = readLastInvitation();
+      const activeWord = next.words.find((entry) => entry.active && entry.inviteCode && entry.word === last?.word)
+        ?? next.words.find((entry) => entry.active && entry.inviteCode);
+      saveLastInvitation(activeWord);
       setStatus(next);
       return true;
     } catch (issue) {
@@ -194,25 +190,19 @@ export function AdminDialog({ backend, close }: { backend: Backend | null; close
 
   function updateWord(entry: Pick<AccessWord, 'word' | 'note' | 'active'>) {
     const word = normalizeWord(entry.word);
-    return update(async (server) => {
-      await server.upsertWord(password, { ...entry, word });
-      if (entry.active) saveLastWord(word);
-      else if (readLastWord() === word) {
-        saveLastWord(status?.words.find((item) => item.active && item.word !== word)?.word);
-      }
-    });
+    return update((server) => server.upsertWord(password, { word, note: entry.note, active: entry.active }));
   }
 
-  async function copyInvitation(value: string) {
+  async function copyInvitation(entry: AccessWord) {
     setPending(true);
     setNotice('');
     setError('');
     try {
-      await copyLink(appUrl(value));
-      saveLastWord(value);
-      setNotice(`Enlace de «${value}» copiado.`);
+      await copyLink(appUrl(entry));
+      saveLastInvitation(entry);
+      setNotice(`Enlace de «${entry.word}» copiado.`);
     } catch {
-      setError(`Copia este enlace de invitación manualmente: ${appUrl(value)}`);
+      setError(`Copia este enlace de invitación manualmente. ${appUrl(entry)}`);
     } finally {
       setPending(false);
     }
@@ -255,41 +245,40 @@ export function AdminDialog({ backend, close }: { backend: Backend | null; close
             <button type="submit" className="primary" disabled={pending || !word.trim()}>Crear invitación</button>
           </form>
           <ul className="admin-records">{status.words.map((entry) => <li key={entry.word}>
-            <div><strong>{entry.word}</strong><p>{entry.active ? 'Activa' : 'Cancelada'}{entry.note && ` · ${entry.note}`}</p></div>
+            <div><strong>{entry.word}</strong><p>{entry.active ? 'Admite registros' : 'Cerrada a nuevos registros'}{entry.note && ` · ${entry.note}`}</p></div>
             <div className="modal-actions">
-              <button type="button" className="secondary" disabled={pending || !entry.active}
-                onClick={() => void copyInvitation(entry.word)}>Copiar enlace</button>
+              {entry.inviteCode ? <button type="button" className="secondary" disabled={pending}
+                onClick={() => void copyInvitation(entry)}>Copiar enlace</button>
+                : <button type="button" className="secondary" disabled={pending} onClick={() => void updateWord(entry)}>Preparar enlace</button>}
               <button type="button" className="secondary" disabled={pending}
                 onClick={() => void updateWord({ ...entry, active: !entry.active })}>
-                {entry.active ? 'Cancelar' : 'Activar'}
+                {entry.active ? 'Cerrar invitación' : 'Reabrir invitación'}
               </button>
             </div>
           </li>)}</ul>
         </>}
-        {section === 'Claves API' && <>
-          <form className="modal-form admin-form" onSubmit={async (event) => {
-            event.preventDefault();
-            if (provider && await update((server) => server.upsertKey(password, { label, apiKey: key.trim(), active: activate }))) {
-              setLabel('');
-              setKey('');
-              setActivate(false);
-            }
-          }}>
-            <label htmlFor="key-label">Etiqueta de la clave</label>
-            <input id="key-label" value={label} onChange={(event) => setLabel(event.target.value)} maxLength={120} required />
-            <label htmlFor="shared-key">Clave API compartida</label>
-            <input id="shared-key" type="password" value={key} onChange={(event) => setKey(event.target.value)} autoComplete="off" spellCheck={false} required />
-            {key.trim() && <p className="field-note" aria-live="polite">{provider ? `Proveedor detectado · ${providerNames[provider]}` : 'Prefijo de proveedor desconocido.'}</p>}
-            <label className="check-row"><input type="checkbox" checked={activate} onChange={(event) => setActivate(event.target.checked)} /> Activar para nuevas instalaciones</label>
-            <button type="submit" className="primary" disabled={pending || !label.trim() || !provider}>Añadir clave</button>
-          </form>
+        {section === 'Personas' && <>
+          {!status.members?.length && <p className="field-note">Todavía no hay personas registradas con las invitaciones nuevas.</p>}
+          <ul className="admin-records">{status.members?.map((member) => <li key={member.id}>
+            <div>
+              <strong>{member.name}</strong>
+              <p>{member.word} · {member.revoked ? 'Acceso revocado' : 'Acceso activo'}</p>
+              <p>{member.createdAt ? new Date(member.createdAt).toLocaleString('es') : ''}</p>
+              <p>{member.id}</p>
+            </div>
+            <button type="button" className="secondary" disabled={pending} onClick={() => {
+              if (member.revoked || window.confirm(`¿Revocar este acceso de ${member.name}?`)) {
+                void update((server) => server.setMember(password, member.id, !member.revoked));
+              }
+            }}>{member.revoked ? 'Restaurar acceso' : 'Revocar acceso'}</button>
+          </li>)}</ul>
+        </>}
+        {section === 'Claves antiguas' && <>
+          <p className="field-note">La clave compartida que usa Reescritor se configura en Render.</p>
+          {!status.apiKeys.length && <p className="field-note">No quedan claves antiguas en la hoja.</p>}
           <ul className="admin-records">{status.apiKeys.map((entry) => <li key={entry.id}>
             <div><strong>{entry.label}</strong><p>{providerNames[entry.provider]} · {entry.maskedKey} · {entry.active ? 'Activa' : 'Inactiva'}</p></div>
             <div className="modal-actions">
-              <button type="button" className="secondary" disabled={pending}
-                onClick={() => void update((server) => server.upsertKey(password, { id: entry.id, label: entry.label, active: !entry.active }))}>
-                {entry.active ? 'Desactivar' : 'Activar'}
-              </button>
               <button type="button" className="secondary" disabled={pending} onClick={() => {
                 if (window.confirm(`¿Eliminar la clave «${entry.label}» de la hoja?`)) {
                   void update((server) => server.deleteKey(password, entry.id));

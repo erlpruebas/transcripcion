@@ -1,9 +1,10 @@
 import type { ModelOption } from './modelConfig';
-import { detectProvider, type InvitationAccess, type Provider } from './providers';
+import type { InvitationAccess, Provider } from './providers';
 
 export interface AppConfig {
   scriptUrl: string;
   sheetUrl: string;
+  renderUrl: string;
 }
 
 interface PublicConfig {
@@ -16,6 +17,15 @@ export interface AccessWord {
   active: boolean;
   note: string;
   createdAt: string;
+  inviteCode: string;
+}
+
+export interface InvitedMember {
+  id: string;
+  word: string;
+  name: string;
+  createdAt: string;
+  revoked: boolean;
 }
 
 interface SharedKey {
@@ -37,6 +47,7 @@ export interface AdminStatus extends PublicConfig {
   sheetUrl: string;
   words: AccessWord[];
   apiKeys: SharedKey[];
+  members: InvitedMember[];
   stats: {
     totalUsers: number;
     totalTranscriptions: number;
@@ -53,6 +64,7 @@ export interface Usage {
   provider: Provider;
   model: string;
   detail?: string;
+  accessToken?: string;
 }
 
 export class BackendError extends Error {
@@ -70,6 +82,7 @@ export async function loadAppConfig(): Promise<AppConfig> {
   return {
     scriptUrl: typeof config?.scriptUrl === 'string' ? config.scriptUrl.trim() : '',
     sheetUrl: typeof config?.sheetUrl === 'string' ? config.sheetUrl.trim() : '',
+    renderUrl: typeof config?.renderUrl === 'string' ? config.renderUrl.trim() : '',
   };
 }
 
@@ -102,13 +115,14 @@ export class Backend {
     return this.post<PublicConfig>('public_config');
   }
 
-  async redeem(word: string, deviceId: string): Promise<InvitationAccess> {
-    const result = await this.post<Omit<InvitationAccess, 'source'>>('redeem', { word, deviceId });
-    const provider = typeof result.apiKey === 'string' && detectProvider(result.apiKey);
-    if (!provider || provider !== result.provider || typeof result.word !== 'string' || typeof result.modelId !== 'string') {
+  async redeem(word: string, inviteCode: string, accessToken: string, deviceId: string, name: string): Promise<InvitationAccess> {
+    const result = await this.post<{ word: string; memberId: string; name: string }>(
+      'redeem_secure', { word, inviteCode, accessToken, deviceId, name },
+    );
+    if (result.word !== word || typeof result.memberId !== 'string' || typeof result.name !== 'string') {
       throw new BackendError('El servicio devolvió datos de invitación no válidos.', 'backend_error');
     }
-    return { apiKey: result.apiKey, provider, word: result.word, modelId: result.modelId, source: 'invitation' };
+    return { source: 'invitation', provider: 'gemini', word, token: accessToken, memberId: result.memberId, name: result.name };
   }
 
   log(usage: Usage) {
@@ -123,8 +137,8 @@ export class Backend {
     return this.post('admin_upsert_word', { password, ...word });
   }
 
-  upsertKey(password: string, key: { id?: string; label: string; apiKey?: string; active: boolean }) {
-    return this.post('admin_upsert_key', { password, ...key });
+  setMember(password: string, memberId: string, revoked: boolean) {
+    return this.post('admin_set_member', { password, memberId, revoked });
   }
 
   deleteKey(password: string, id: string) {

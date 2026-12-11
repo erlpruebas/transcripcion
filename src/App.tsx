@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { AudioLines, Check, ChevronDown, CircleAlert, Copy, Download, FileAudio, FileText, HelpCircle, LoaderCircle, LockKeyhole, Moon, Settings, Share2, SlidersHorizontal, Sun, UploadCloud, X } from 'lucide-react';
 import { AdminDialog, HelpDialog, SettingsDialog } from './AccessDialogs';
 import { AUDIO_ACCEPT, estimateDuration, isAudio, MB, prepareAudio } from './lib/audio';
@@ -6,11 +6,11 @@ import { Backend, BackendError, loadAppConfig, type Usage } from './lib/backend'
 import { downloadFormats, parseMarkdown, toPlainText, type Block, type ExportFormat, type Inline } from './lib/exporters';
 import { loadModelConfig } from './lib/modelConfig';
 import {
-  clearOwnAccess, developmentAccess, getDeviceId, normalizeWord, providerNames, readInvitation, readOwnAccess,
+  clearOwnAccess, developmentAccess, getDeviceId, providerNames, readInvitation, readOwnAccess,
   saveInvitation, saveOwnAccess, transcribe, type Progress, type UsageMetrics,
 } from './lib/providers';
 import type { RewriteOptions } from './lib/prompt';
-import { appUrl, copyLink, readLastWord } from './lib/share';
+import { appUrl, copyLink, invitationFromUrl, readLastInvitation, saveLastInvitation } from './lib/share';
 
 const rewriteLabels: { key: keyof RewriteOptions; label: string }[] = [
   { key: 'removeFillers', label: 'Quitar muletillas y repeticiones' },
@@ -35,6 +35,13 @@ const smallEuroFormat = new Intl.NumberFormat('es-ES', {
   style: 'currency', currency: 'EUR', minimumFractionDigits: 3, maximumFractionDigits: 3,
 });
 const missingKey = 'Añade una clave API en Configuración para transcribir el audio.';
+
+function clearInvitationUrl() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('acceso');
+  if (url.hash !== '#admin') url.hash = '';
+  window.history.replaceState(window.history.state, '', url);
+}
 
 type Theme = 'light' | 'dark';
 
@@ -105,13 +112,16 @@ export default function App() {
   const themeAction = theme === 'dark' ? 'Activar tema claro' : 'Activar tema oscuro';
   const [backend, setBackend] = useState<Backend | null>(null);
   const [ownAccess, setOwnAccess] = useState(readOwnAccess);
-  const [invitation, setInvitation] = useState(readInvitation);
+  const [invitation, setInvitation] = useState(() => readInvitation());
   const [showMetrics, setShowMetrics] = useState(() => {
     try { return window.localStorage.getItem('transcripcion-ensenar-datos') === '1'; } catch { return false; }
   });
   const [dialog, setDialog] = useState<'admin' | 'settings' | 'help' | null>(() => window.location.hash === '#admin' ? 'admin' : null);
-  const [redeeming, setRedeeming] = useState(() => new URLSearchParams(window.location.search).has('acceso'));
+  const [link, setLink] = useState(invitationFromUrl);
+  const [name, setName] = useState('');
+  const [redeeming, setRedeeming] = useState(false);
   const [invitationNotice, setInvitationNotice] = useState('');
+  const pendingToken = useRef<{ word: string; token: string } | null>(null);
   const [shareNotice, setShareNotice] = useState('');
   const [manualShare, setManualShare] = useState('');
   const access = ownAccess ?? invitation ?? developmentAccess();
@@ -159,50 +169,20 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const rawWord = new URLSearchParams(window.location.search).get('acceso');
-    const cleanInvitation = () => {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get('acceso') !== rawWord) return;
-      url.searchParams.delete('acceso');
-      window.history.replaceState(window.history.state, '', url);
-    };
-
-    async function initialize() {
-      const config = await loadAppConfig().catch(() => ({ scriptUrl: '', sheetUrl: '' }));
-      if (!active) return;
-      const server = new Backend(config);
-      setBackend(server);
-      if (rawWord === null) return;
-
-      const word = normalizeWord(rawWord);
-      try {
-        if (word && readInvitation()?.word === word) {
-          cleanInvitation();
-          return;
-        }
-        const redeemed = await server.redeem(word, getDeviceId());
-        if (!active) return;
-        try {
-          saveInvitation(redeemed);
-        } catch {
-          setInvitation(redeemed);
-          setInvitationNotice('Invitación activa durante esta sesión. El navegador no pudo guardarla para la próxima visita.');
-          return;
-        }
-        setInvitation(redeemed);
-        setInvitationNotice('Invitación activada.');
-        cleanInvitation();
-      } catch (issue) {
-        if (!active) return;
-        if (issue instanceof BackendError && issue.code === 'inactive_invitation') cleanInvitation();
-        const message = issue instanceof Error ? issue.message : 'No se pudo canjear la invitación.';
-        setInvitationNotice(message);
-      } finally {
-        if (active) setRedeeming(false);
-      }
+    const incoming = invitationFromUrl();
+    const existing = incoming && (readInvitation(incoming.word) ?? readInvitation());
+    if (incoming && existing?.word === incoming.word) {
+      setInvitation(existing);
+      try { saveInvitation(existing); } catch { /* el acceso sigue activo en esta sesión */ }
+      setLink(undefined);
+      clearInvitationUrl();
+    } else if (!incoming && (new URLSearchParams(location.search).has('acceso') || location.hash === '#enlace-antiguo')) {
+      setInvitationNotice('Este enlace es antiguo o está incompleto. Pide una invitación actualizada.');
+      clearInvitationUrl();
     }
-
-    void initialize();
+    void loadAppConfig().catch(() => ({ scriptUrl: '', sheetUrl: '', renderUrl: '' })).then((config) => {
+      if (active) setBackend(new Backend(config));
+    });
     const updateHash = () => {
       if (window.location.hash === '#admin') setDialog('admin');
       else setDialog((current) => current === 'admin' ? null : current);
@@ -213,6 +193,44 @@ export default function App() {
       window.removeEventListener('hashchange', updateHash);
     };
   }, []);
+
+  async function register(event: FormEvent) {
+    event.preventDefault();
+    if (!backend || !link || !name.trim() || redeeming) return;
+    setRedeeming(true);
+    setInvitationNotice('');
+    try {
+      const { word, inviteCode } = link;
+      const storageKey = 'transcripcion-registro-pendiente:' + word;
+      let token = pendingToken.current?.word === word ? pendingToken.current.token : '';
+      try { token ||= localStorage.getItem(storageKey) ?? ''; } catch { /* mantiene el token en memoria */ }
+      if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+        const bytes = crypto.getRandomValues(new Uint8Array(32));
+        token = btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+      }
+      pendingToken.current = { word, token };
+      try { localStorage.setItem(storageKey, token); } catch { /* mantiene el token en memoria */ }
+      const redeemed = await backend.redeem(word, inviteCode, token, getDeviceId(), name.trim());
+      setInvitation(redeemed);
+      setLink(undefined);
+      saveLastInvitation(link);
+      clearInvitationUrl();
+      setInvitationNotice('Invitación activada.');
+      try {
+        saveInvitation(redeemed);
+        localStorage.removeItem(storageKey);
+      } catch {
+        setInvitationNotice('Invitación activa durante esta sesión. Abre el enlace en una pestaña normal para conservar el acceso.');
+      }
+    } catch (issue) {
+      const message = issue instanceof Error ? issue.message : 'No se pudo activar la invitación.';
+      setInvitationNotice(message);
+      if (issue instanceof BackendError && ['inactive_invitation', 'invalid_invitation', 'revoked'].includes(issue.code)) {
+        setLink(undefined);
+        clearInvitationUrl();
+      }
+    } finally { setRedeeming(false); }
+  }
 
   useEffect(() => {
     if (!file) return;
@@ -257,9 +275,9 @@ export default function App() {
     const documentTitle = title.trim();
     try {
       let model = '';
-      if (access.provider === 'gemini') {
+      if (access.provider === 'gemini' && access.source !== 'invitation') {
         const remote = backend?.config.scriptUrl ? await backend.publicConfig().catch(() => null) : null;
-        model = remote?.modelId || (access.source === 'invitation' ? access.modelId : '');
+        model = remote?.modelId || '';
         if (!model) {
           const local = await loadModelConfig();
           model = local.modelos[local.opcion].id;
@@ -270,17 +288,18 @@ export default function App() {
         ? await request.promise
         : duration;
       const audio = await prepareAudio(file, audioDuration);
-      const generated = await transcribe(audio, access, model, rewrite, documentTitle, terms, setProgress);
+      const generated = await transcribe(audio, access, model, rewrite, documentTitle, terms, setProgress, backend?.config.renderUrl);
       const usage = {
         deviceId: getDeviceId(), provider: access.provider, model: generated.model,
         word: access.source === 'invitation' ? access.word : undefined,
+        accessToken: access.source === 'invitation' ? access.token : undefined,
       };
       setResult({ ...generated, title: documentTitle, file, usage });
       const detail = [
         audio.durationSeconds === undefined ? '' : `${Math.round(audio.durationSeconds)} s`,
         formatUsage(generated.metrics),
       ].filter(Boolean).join(' · ');
-      backend?.log({ ...usage, event: 'transcripcion', detail });
+      if (access.source !== 'invitation') backend?.log({ ...usage, event: 'transcripcion', detail });
     } catch (issue) {
       setProgress(null);
       setError(issue instanceof Error ? issue.message : 'No se pudo completar la transcripción.');
@@ -326,7 +345,7 @@ export default function App() {
   }
 
   async function shareApp() {
-    const url = appUrl(readLastWord() ?? invitation?.word);
+    const url = appUrl(link ?? readLastInvitation());
     setShareNotice('');
     setManualShare('');
     if (navigator.share) {
@@ -390,10 +409,16 @@ export default function App() {
         <p>Audio a texto limpio y bien estructurado</p>
       </div>
 
-      {(redeeming || invitationNotice) && <div className="message notice page-message" role="status">
-        <span>{redeeming ? 'Comprobando invitación…' : invitationNotice}</span>
-        {!redeeming && <button type="button" className="link-button" onClick={() => setDialog('settings')}>Configuración</button>}
-      </div>}
+      {link && <section className="card settings page-message" aria-label="Registro con invitación">
+        <form className="modal-form" onSubmit={(event) => void register(event)}>
+          <label htmlFor="invited-name">Tu nombre</label>
+          <input id="invited-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" maxLength={80} required />
+          <button type="submit" className="primary" disabled={!backend || redeeming || !name.trim()}>
+            {redeeming ? 'Comprobando invitación…' : 'Registrarme con la invitación'}
+          </button>
+        </form>
+      </section>}
+      {invitationNotice && <p className="message notice page-message" role="status">{invitationNotice}</p>}
       {(shareNotice || manualShare) && <p className="message notice page-message" role="status">
         {manualShare ? <span>Copia este enlace para compartir <a href={manualShare}>{manualShare}</a></span> : shareNotice}
       </p>}
@@ -446,13 +471,15 @@ export default function App() {
               <summary>Contexto opcional <ChevronDown size={17} /></summary>
               <fieldset disabled={busy} className="context-fields">
                 <label htmlFor="title">Título del documento (opcional)</label>
-                <input id="title" type="text" value={title} onChange={(event) => setTitle(event.target.value)} />
+                <input id="title" type="text" value={title} maxLength={access?.source === 'invitation' ? 300 : undefined}
+                  onChange={(event) => setTitle(event.target.value)} />
                 <label htmlFor="terms">Nombres propios o términos clave (opcional)</label>
-                <textarea id="terms" rows={2} placeholder="Personas, lugares o términos especializados" value={terms} onChange={(event) => setTerms(event.target.value)} />
+                <textarea id="terms" rows={2} placeholder="Personas, lugares o términos especializados" value={terms}
+                  maxLength={access?.source === 'invitation' ? 1500 : undefined} onChange={(event) => setTerms(event.target.value)} />
               </fieldset>
             </details>
 
-            {(error || (!access && !redeeming)) && <p className="message error" role="alert"><CircleAlert size={18} /><span>{error || missingKey}</span></p>}
+            {(error || (!access && !link)) && <p className="message error" role="alert"><CircleAlert size={18} /><span>{error || missingKey}</span></p>}
             <button type="button" className="primary generate" onClick={() => void generate()} disabled={!file || !access || redeeming || busy}>
               {busy ? <LoaderCircle size={19} className="spin" /> : <AudioLines size={19} />}
               {busy ? 'Procesando audio…' : 'Transcribir audio'}

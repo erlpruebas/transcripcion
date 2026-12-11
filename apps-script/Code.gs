@@ -1,7 +1,3 @@
-// Configura ADMIN_PASSWORD en las propiedades del script. Como alternativa,
-// introduce aquí una contraseña propia antes de desplegar. Vacía, impide el acceso.
-const ADMIN_PASSWORD_FALLBACK = '';
-
 const MODELOS_GEMINI = {
   1: 'gemini-4-hydrogen',
   2: 'gemini-3.8-flash',
@@ -12,8 +8,9 @@ const MODELOS_GEMINI = {
 const CABECERAS = {
   Config: ['clave', 'valor'],
   Claves_API: ['id', 'etiqueta', 'proveedor', 'api_key', 'activa', 'creada_en'],
-  Claves_Acceso: ['palabra', 'activa', 'nota', 'creada_en'],
-  Registro_Uso: ['fecha_iso', 'evento', 'palabra', 'device_id', 'proveedor', 'modelo', 'detalle'],
+  Claves_Acceso: ['palabra', 'activa', 'nota', 'creada_en', 'codigo'],
+  Accesos_Invitados: ['id', 'palabra', 'token_hash', 'nombre', 'device_id', 'fecha_iso', 'revocado'],
+  Registro_Uso: ['fecha_iso', 'evento', 'palabra', 'device_id', 'proveedor', 'modelo', 'detalle', 'job_id'],
 };
 
 // Ejecuta esta función una vez desde el editor vinculado a la hoja de cálculo.
@@ -39,13 +36,18 @@ function doPost(e) {
   }
 
   const propiedades = PropertiesService.getScriptProperties();
-  const accionesAdmin = ['admin_status', 'admin_upsert_word', 'admin_upsert_key', 'admin_delete_key', 'admin_set_model'];
+  const accionesAdmin = ['admin_status', 'admin_upsert_word', 'admin_delete_key', 'admin_set_model', 'admin_set_member'];
   if (accionesAdmin.includes(datos.action)) {
-    const clave = propiedades.getProperty('ADMIN_PASSWORD') || ADMIN_PASSWORD_FALLBACK;
+    const clave = propiedades.getProperty('ADMIN_PASSWORD');
     if (!clave || datos.password !== clave) {
       return json_(fallo_('unauthorized', 'La contraseña maestra no es válida.'));
     }
-  } else if (!['public_config', 'redeem', 'log'].includes(datos.action)) {
+  } else if (['render_authorize', 'render_log'].includes(datos.action)) {
+    const esperado = propiedades.getProperty('RENDER_BRIDGE_TOKEN');
+    if (!esToken43_(datos.bridgeToken) || !esToken43_(esperado) || !comparacionConstante_(datos.bridgeToken, esperado)) {
+      return json_(fallo_('invalid_bridge_token', 'El servidor no pudo autorizar la conexión.'));
+    }
+  } else if (!['public_config', 'redeem_secure', 'log'].includes(datos.action)) {
     return json_(fallo_('unknown_action', 'La acción solicitada no existe.'));
   }
 
@@ -59,13 +61,15 @@ function doPost(e) {
           const { modelOption, modelId } = leerConfig_(hojas.Config);
           return { ok: true, modelOption, modelId };
         }
-        case 'redeem': return canjear_(hojas, datos);
+        case 'redeem_secure': return canjear_(hojas, datos);
         case 'log': return registrar_(hojas, datos);
+        case 'render_authorize': return autorizarRender_(hojas, datos);
+        case 'render_log': return registrarRender_(hojas, datos);
         case 'admin_status': return estadoAdmin_(hojas);
         case 'admin_upsert_word': return guardarPalabra_(hojas.Claves_Acceso, datos);
-        case 'admin_upsert_key': return guardarClave_(hojas.Claves_API, datos);
         case 'admin_delete_key': return eliminarClave_(hojas.Claves_API, datos.id);
         case 'admin_set_model': return guardarModelo_(hojas.Config, datos.option);
+        case 'admin_set_member': return guardarMiembro_(hojas.Accesos_Invitados, datos);
       }
     });
     return json_(resultado);
@@ -105,12 +109,75 @@ function prepararHojas_(libro) {
     }
     hojas[nombre] = hoja;
   });
+  asegurarEncabezado_(hojas.Claves_Acceso, 5, 'codigo');
+  asegurarEncabezado_(hojas.Registro_Uso, 8, 'job_id');
   const config = filas_(hojas.Config);
   Object.entries({ modelo_opcion: 1, modelo_id: MODELOS_GEMINI[1], sheet_url: libro.getUrl() })
     .forEach(([clave, valor]) => {
       if (!config.some(([existente]) => existente === clave)) hojas.Config.appendRow([clave, valor]);
     });
   return hojas;
+}
+// Añade el encabezado de una columna nueva a una hoja existente solo si la
+// celda está vacía; si está ocupada con otro encabezado, falla explícitamente.
+function asegurarEncabezado_(hoja, columna, esperado) {
+  const celda = hoja.getRange(1, columna);
+  const actual = celda.getValue();
+  const texto = actual === null || actual === undefined ? '' : String(actual).trim();
+  if (!texto) {
+    celda.setValue(esperado);
+  } else if (texto !== esperado) {
+    throw new Error('Encabezado inesperado en ' + hoja.getName() + ', columna ' + columna + ': ' + texto);
+  }
+}
+
+function textoCelda_(valor) {
+  return String(valor ?? '');
+}
+
+function esToken43_(valor) {
+  return typeof valor === 'string' && /^[A-Za-z0-9_-]{43}$/.test(valor);
+}
+
+function comparacionConstante_(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  let diferencia = a.length ^ b.length;
+  const longitud = Math.max(a.length, b.length);
+  for (let i = 0; i < longitud; i++) {
+    diferencia |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diferencia === 0;
+}
+
+function bytesSha256_(texto) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, texto, Utilities.Charset.UTF_8);
+}
+
+function hashSha256Hex_(texto) {
+  return bytesSha256_(texto).map((byte) => (byte & 0xff).toString(16).padStart(2, '0')).join('');
+}
+
+// Código compartible de 43 caracteres base64url (32 bytes) derivado de dos UUID.
+function generarCodigoAcceso_() {
+  return Utilities.base64EncodeWebSafe(bytesSha256_(Utilities.getUuid() + Utilities.getUuid())).replace(/=+$/, '');
+}
+
+function nombreValido_(valor) {
+  if (typeof valor !== 'string') return null;
+  const nombre = valor.trim();
+  if (!nombre || nombre.length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(nombre)) return null;
+  return nombre;
+}
+
+function esRevocado_(valor) {
+  return valor !== false;
+}
+
+function buscarMiembroPorHash_(hojas, word, hashHex) {
+  const filas = filas_(hojas.Accesos_Invitados);
+  const indice = filas.findIndex(([id, palabra, tokenHash]) =>
+    id && normalizarPalabra_(palabra) === word && textoCelda_(tokenHash).trim().toLowerCase() === hashHex);
+  return indice === -1 ? null : { fila: filas[indice], indice };
 }
 
 function filas_(hoja) {
@@ -148,14 +215,6 @@ function indicador_(activa) {
   return activa ? 'SI' : 'NO';
 }
 
-function proveedor_(clave) {
-  if (/^(AIza|AQ)/.test(clave)) return 'gemini';
-  if (clave.startsWith('gsk_')) return 'groq';
-  if (clave.startsWith('sk-or-v1-')) return 'openrouter';
-  if (clave.startsWith('sk-')) return 'openai';
-  return '';
-}
-
 function dispositivoValido_(id) {
   return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
@@ -163,34 +222,98 @@ function dispositivoValido_(id) {
 function canjear_(hojas, datos) {
   const word = normalizarPalabra_(datos.word);
   if (!dispositivoValido_(datos.deviceId)) return fallo_('invalid_device', 'El identificador del dispositivo no es válido.');
+  if (!esToken43_(datos.accessToken)) return fallo_('invalid_token', 'El token de acceso no es válido.');
+  if (!esToken43_(datos.inviteCode)) return fallo_('invalid_invitation', 'El código de invitación no es válido.');
+  const name = nombreValido_(datos.name);
+  if (!name) return fallo_('invalid_name', 'El nombre no es válido.');
   const invitacion = palabraValida_(word) && filas_(hojas.Claves_Acceso)
     .find(([palabra]) => normalizarPalabra_(palabra) === word);
-  if (!invitacion || invitacion[1] !== 'SI') {
-    return fallo_('inactive_invitation', 'Esta invitación está cancelada o no existe. Puedes usar tu propia clave API en Configuración.');
+  if (!invitacion) {
+    return fallo_('inactive_invitation', 'Esta invitación está cerrada o no existe.');
   }
-  const activa = filas_(hojas.Claves_API).find((fila) => fila[4] === 'SI' && proveedor_(texto_(fila[3], 2048)));
-  if (!activa) return fallo_('no_active_key', 'La invitación está activa, pero ahora mismo no hay una clave compartida disponible.');
-
-  const apiKey = texto_(activa[3], 2048);
-  const provider = proveedor_(apiKey);
-  const { modelId } = leerConfig_(hojas.Config);
-  anotar_(hojas.Registro_Uso, {
-    event: 'instalacion', word, deviceId: datos.deviceId, provider, model: provider === 'gemini' ? modelId : '',
-  });
-  return { ok: true, apiKey, provider, modelId, word };
+  const codigoGuardado = textoCelda_(invitacion[4]).trim();
+  if (!esToken43_(codigoGuardado) || !comparacionConstante_(codigoGuardado, datos.inviteCode)) {
+    return fallo_('invalid_invitation', 'El código de invitación no es válido.');
+  }
+  const hash = hashSha256Hex_(datos.accessToken);
+  const existente = buscarMiembroPorHash_(hojas, word, hash);
+  if (existente) {
+    if (esRevocado_(existente.fila[6])) return fallo_('revoked', 'Este acceso ha sido revocado.');
+    return { ok: true, word, memberId: textoCelda_(existente.fila[0]), name: textoCelda_(existente.fila[3]) };
+  }
+  if (invitacion[1] !== 'SI') {
+    return fallo_('inactive_invitation', 'Esta invitación está cerrada a nuevos registros.');
+  }
+  const memberId = Utilities.getUuid();
+  hojas.Accesos_Invitados.appendRow([
+    literal_(memberId), literal_(word), literal_(hash), literal_(name), literal_(datos.deviceId),
+    literal_(new Date().toISOString()), false,
+  ]);
+  anotar_(hojas.Registro_Uso, { event: 'instalacion', word, deviceId: datos.deviceId, provider: 'gemini', model: leerConfig_(hojas.Config).modelId });
+  return { ok: true, word, memberId, name };
 }
 
 function registrar_(hojas, datos) {
   const word = normalizarPalabra_(datos.word);
-  if (!['instalacion', 'transcripcion', 'descarga'].includes(datos.event) ||
-      !dispositivoValido_(datos.deviceId) || (word && !palabraValida_(word))) {
+  if (!['instalacion', 'transcripcion', 'descarga'].includes(datos.event) || (word && !palabraValida_(word))) {
     return fallo_('invalid_event', 'El evento de uso no es válido.');
   }
-  if (datos.event === 'instalacion' && !filas_(hojas.Claves_Acceso)
-    .some(([palabra, activa]) => normalizarPalabra_(palabra) === word && activa === 'SI')) {
+  if (word) {
+    // Los eventos de invitado se registran desde el servidor; desde el cliente
+    // solo se admite la descarga, validada contra el acceso activo guardado.
+    if (datos.event !== 'descarga') {
+      return fallo_('invalid_event', 'El evento de uso no es válido.');
+    }
+    const encontrado = esToken43_(datos.accessToken)
+      ? buscarMiembroPorHash_(hojas, word, hashSha256Hex_(datos.accessToken)) : null;
+    if (!encontrado || esRevocado_(encontrado.fila[6])) {
+      return fallo_('unauthorized', 'El acceso no es válido.');
+    }
+    const deviceId = textoCelda_(encontrado.fila[4]);
+    const registroPrevio = [...filas_(hojas.Registro_Uso)].reverse()
+      .find(([, tipo, palabra, id]) => tipo === 'transcripcion' && normalizarPalabra_(palabra) === word && textoCelda_(id) === deviceId);
+    anotar_(hojas.Registro_Uso, {
+      event: 'descarga', word, deviceId,
+      provider: 'gemini', model: registroPrevio ? textoCelda_(registroPrevio[5]) : '',
+      detail: datos.detail,
+    });
+    return { ok: true };
+  }
+  if (!dispositivoValido_(datos.deviceId)) {
+    return fallo_('invalid_event', 'El evento de uso no es válido.');
+  }
+  if (datos.event === 'instalacion') {
     return fallo_('inactive_invitation', 'La invitación no está activa.');
   }
-  anotar_(hojas.Registro_Uso, { ...datos, word });
+  anotar_(hojas.Registro_Uso, {
+    event: datos.event, word, deviceId: datos.deviceId,
+    provider: datos.provider, model: datos.model, detail: datos.detail,
+  });
+  return { ok: true };
+}
+
+function autorizarRender_(hojas, datos) {
+  const word = normalizarPalabra_(datos.word);
+  const digest = typeof datos.tokenDigest === 'string' ? datos.tokenDigest.trim().toLowerCase() : '';
+  if (!palabraValida_(word) || !/^[0-9a-f]{64}$/.test(digest)) return { ok: false, code: 'unauthorized' };
+  const encontrado = buscarMiembroPorHash_(hojas, word, digest);
+  if (!encontrado || esRevocado_(encontrado.fila[6])) return { ok: false, code: 'unauthorized' };
+  const { modelId } = leerConfig_(hojas.Config);
+  return { ok: true, word, modelId, deviceId: textoCelda_(encontrado.fila[4]) };
+}
+
+function registrarRender_(hojas, datos) {
+  const word = normalizarPalabra_(datos.word);
+  const jobId = typeof datos.jobId === 'string' ? datos.jobId.trim() : '';
+  if (!palabraValida_(word) || !dispositivoValido_(datos.deviceId) || typeof datos.model !== 'string' ||
+      !/^[a-z0-9][a-z0-9.-]{0,99}$/.test(datos.model) ||
+      !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(jobId)) {
+    return fallo_('invalid_event', 'El evento de uso no es válido.');
+  }
+  anotar_(hojas.Registro_Uso, {
+    event: 'transcripcion', word, deviceId: datos.deviceId,
+    provider: 'gemini', model: datos.model, detail: datos.detail, jobId,
+  });
   return { ok: true };
 }
 
@@ -198,17 +321,26 @@ function anotar_(hoja, datos) {
   const { event, word, deviceId } = datos;
   // El mismo navegador puede canjear varias palabras. Cada alta se cuenta una vez por palabra.
   if (event === 'instalacion' && filas_(hoja).some(([, tipo, palabra, id]) =>
-    tipo === event && normalizarPalabra_(palabra) === word && String(id) === deviceId)) return;
+    tipo === event && normalizarPalabra_(palabra) === word && textoCelda_(id) === deviceId)) return;
+  if (event === 'transcripcion' && datos.jobId && filas_(hoja).some((fila) =>
+    textoCelda_(fila[7]).trim().toLowerCase() === String(datos.jobId).trim().toLowerCase())) return;
   hoja.appendRow([
     literal_(new Date().toISOString()), event, literal_(word), literal_(deviceId),
-    literal_(texto_(datos.provider, 30)), literal_(texto_(datos.model, 200)), literal_(texto_(datos.detail, 250)),
+    literal_(texto_(datos.provider, 30)), literal_(texto_(datos.model, 200)),
+    literal_(texto_(datos.detail, 250)), literal_(datos.jobId ? String(datos.jobId) : ''),
   ]);
 }
 
 function estadoAdmin_(hojas) {
   const words = filas_(hojas.Claves_Acceso).filter(([palabra]) => palabra)
-    .map(([palabra, activa, nota, fecha]) => ({
+    .map(([palabra, activa, nota, fecha, codigo]) => ({
       word: normalizarPalabra_(palabra), active: activa === 'SI', note: String(nota), createdAt: fecha,
+      inviteCode: textoCelda_(codigo),
+    }));
+  const members = filas_(hojas.Accesos_Invitados).filter(([id]) => id)
+    .map(([id, palabra, , nombre, , fecha, revocado]) => ({
+      id: textoCelda_(id), word: normalizarPalabra_(palabra), name: textoCelda_(nombre),
+      createdAt: fecha, revoked: esRevocado_(revocado),
     }));
   const apiKeys = filas_(hojas.Claves_API).filter(([id]) => id)
     .map(([id, etiqueta, proveedor, clave, activa, fecha]) => {
@@ -217,7 +349,7 @@ function estadoAdmin_(hojas) {
       return { id: String(id), label: String(etiqueta), provider: proveedor, maskedKey, active: activa === 'SI', createdAt: fecha };
     });
   const stats = estadisticas_(filas_(hojas.Registro_Uso), words);
-  return { ok: true, ...leerConfig_(hojas.Config), words, apiKeys, stats };
+  return { ok: true, ...leerConfig_(hojas.Config), words, members, apiKeys, stats };
 }
 
 function contador_() {
@@ -273,39 +405,14 @@ function guardarPalabra_(hoja, datos) {
   const indice = filas.findIndex(([valor]) => normalizarPalabra_(valor) === palabra);
   const anterior = filas[indice];
   const nota = datos.note === undefined ? String(anterior?.[2] ?? '') : texto_(datos.note, 500);
-  const fila = [literal_(palabra), indicador_(datos.active), literal_(nota), anterior?.[3] || literal_(new Date().toISOString())];
+  const codigoAnterior = textoCelda_(anterior?.[4]).trim();
+  const codigo = esToken43_(codigoAnterior) ? codigoAnterior : generarCodigoAcceso_();
+  const fila = [
+    literal_(palabra), indicador_(datos.active), literal_(nota),
+    anterior?.[3] || literal_(new Date().toISOString()), literal_(codigo),
+  ];
   if (indice === -1) hoja.appendRow(fila);
   else hoja.getRange(indice + 2, 1, 1, fila.length).setValues([fila]);
-  return { ok: true };
-}
-
-function guardarClave_(hoja, datos) {
-  const filas = filas_(hoja);
-  const indice = datos.id ? filas.findIndex(([id]) => String(id) === datos.id) : -1;
-  if (datos.id && indice === -1) return fallo_('key_not_found', 'La clave ya no existe.');
-  const anterior = filas[indice];
-  const etiqueta = datos.label === undefined ? String(anterior?.[1] ?? '') : texto_(datos.label, 120);
-  const clave = texto_(datos.apiKey === undefined ? anterior?.[3] : datos.apiKey, 2048);
-  const proveedor = proveedor_(clave);
-  if (!etiqueta || !proveedor || typeof datos.active !== 'boolean') {
-    return fallo_('invalid_key', 'Indica una etiqueta, un estado y una clave de un proveedor compatible.');
-  }
-  if (anterior && datos.apiKey === undefined && etiqueta === anterior[1]) {
-    if (!datos.active) hoja.getRange(indice + 2, 5).setValue('NO');
-  } else {
-    const fila = [
-      anterior?.[0] || Utilities.getUuid(), literal_(etiqueta), proveedor, literal_(clave),
-      indicador_(datos.active && anterior?.[4] === 'SI'), anterior?.[5] || literal_(new Date().toISOString()),
-    ];
-    if (indice === -1) hoja.appendRow(fila);
-    else hoja.getRange(indice + 2, 1, 1, fila.length).setValues([fila]);
-  }
-  // Cambia toda la columna en una sola escritura al activar una clave.
-  if (datos.active) {
-    const activa = indice === -1 ? filas.length : indice;
-    const estados = Array.from({ length: hoja.getLastRow() - 1 }, (_, i) => [indicador_(i === activa)]);
-    hoja.getRange(2, 5, estados.length, 1).setValues(estados);
-  }
   return { ok: true };
 }
 
@@ -322,5 +429,16 @@ function guardarModelo_(hoja, option) {
   const valores = config.map(([clave, valor]) =>
     [clave === 'modelo_opcion' ? option : clave === 'modelo_id' ? MODELOS_GEMINI[option] : valor]);
   hoja.getRange(2, 2, valores.length, 1).setValues(valores);
+  return { ok: true };
+}
+
+function guardarMiembro_(hoja, datos) {
+  if (typeof datos.memberId !== 'string' || !datos.memberId.trim() || typeof datos.revoked !== 'boolean') {
+    return fallo_('invalid_member', 'El miembro o su estado no son válidos.');
+  }
+  const filas = filas_(hoja);
+  const indice = filas.findIndex(([id]) => textoCelda_(id) === datos.memberId.trim());
+  if (indice === -1) return fallo_('member_not_found', 'El miembro ya no existe.');
+  hoja.getRange(indice + 2, 7).setValue(datos.revoked);
   return { ok: true };
 }

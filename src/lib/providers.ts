@@ -1,6 +1,7 @@
 import { MB, convertAudioToWav, toBase64, type PreparedAudio } from './audio';
 import { transcribe as transcribeGemini, type Progress } from './gemini';
 import { buildPrompt, SYSTEM_INSTRUCTION, type RewriteOptions } from './prompt';
+import { transcribeViaRender } from './render';
 
 export type { Progress } from './gemini';
 
@@ -16,14 +17,15 @@ export type UsageMetrics = {
   estimatedCostEur?: number;
 };
 
-export type Access = { apiKey: string; provider: Provider } & (
-  | { source: 'own' | 'dev' }
-  | { source: 'invitation'; word: string; modelId: string }
-);
-export type InvitationAccess = Extract<Access, { source: 'invitation' }>;
+export type OwnAccess = { apiKey: string; provider: Provider; source: 'own' | 'dev' };
+export type InvitationAccess = {
+  source: 'invitation'; provider: 'gemini'; word: string; token: string; memberId: string; name: string;
+};
+export type Access = OwnAccess | InvitationAccess;
 
 const ownKey = 'transcripcion-clave-propia';
 const invitationKey = 'transcripcion-invitacion';
+const cohortKey = (word: string) => `${invitationKey}:${word}`;
 const deviceKey = 'transcripcion-dispositivo';
 
 export function detectProvider(value: string): Provider | null {
@@ -39,15 +41,13 @@ export function normalizeWord(word: string) {
   return word.trim().normalize('NFC').toLowerCase();
 }
 
-function readAccess(storageKey: string): Access | null {
+function readAccess(storageKey: string): OwnAccess | null {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
     if (!saved || typeof saved.apiKey !== 'string') return null;
     const provider = detectProvider(saved.apiKey);
     if (!provider || provider !== saved.provider) return null;
     if (storageKey === ownKey && saved.source === 'own') return saved;
-    if (storageKey === invitationKey && saved.source === 'invitation' &&
-        typeof saved.word === 'string' && typeof saved.modelId === 'string') return saved;
     return null;
   } catch {
     return null;
@@ -58,16 +58,32 @@ export function readOwnAccess() {
   return readAccess(ownKey);
 }
 
-export function readInvitation() {
-  const saved = readAccess(invitationKey);
-  return saved?.source === 'invitation' ? saved : null;
+export function readInvitation(word?: string): InvitationAccess | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(word === undefined ? invitationKey : cohortKey(word)) ?? 'null');
+    if (!saved || typeof saved !== 'object') return null;
+    // Formato antiguo con clave de Gemini incrustada: borrarlo sin tocar la clave propia.
+    if (Object.hasOwn(saved, 'apiKey')) {
+      localStorage.removeItem(word === undefined ? invitationKey : cohortKey(word));
+      return null;
+    }
+    if (saved.source !== 'invitation' || saved.provider !== 'gemini' ||
+        typeof saved.word !== 'string' || typeof saved.memberId !== 'string' || typeof saved.name !== 'string' ||
+        typeof saved.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(saved.token)) return null;
+    return {
+      source: 'invitation', provider: 'gemini', word: saved.word,
+      token: saved.token, memberId: saved.memberId, name: saved.name,
+    };
+  } catch {
+    return null;
+  }
 }
 
-export function saveOwnAccess(value: string): Access {
+export function saveOwnAccess(value: string): OwnAccess {
   const apiKey = value.trim();
   const provider = detectProvider(apiKey);
   if (!provider) throw new Error('Introduce una clave de un proveedor compatible.');
-  const access: Access = { apiKey, provider, source: 'own' };
+  const access: OwnAccess = { apiKey, provider, source: 'own' };
   localStorage.setItem(ownKey, JSON.stringify(access));
   return access;
 }
@@ -77,10 +93,13 @@ export function clearOwnAccess() {
 }
 
 export function saveInvitation(invitation: InvitationAccess) {
-  localStorage.setItem(invitationKey, JSON.stringify(invitation));
+  const { source, provider, word, token, memberId, name } = invitation;
+  const saved = JSON.stringify({ source, provider, word, token, memberId, name });
+  localStorage.setItem(cohortKey(word), saved);
+  localStorage.setItem(invitationKey, saved);
 }
 
-export function developmentAccess(): Access | null {
+export function developmentAccess(): OwnAccess | null {
   if (import.meta.env.DEV) {
     const apiKey = import.meta.env.VITE_GEMINI_API_KEY?.trim();
     if (apiKey) return { apiKey, provider: 'gemini', source: 'dev' };
@@ -156,7 +175,7 @@ const audioFormats: Record<string, string> = {
   'audio/aiff': 'aiff', 'audio/x-aiff': 'aiff',
 };
 
-async function post<T>(access: Access, url: string, body: FormData | object): Promise<T> {
+async function post<T>(access: OwnAccess, url: string, body: FormData | object): Promise<T> {
   const name = providerNames[access.provider];
   const multipart = body instanceof FormData;
   const headers: Record<string, string> = { Authorization: `Bearer ${access.apiKey}` };
@@ -179,7 +198,7 @@ type AudioContent = [
   { type: 'input_audio'; input_audio: { data: string; format: string } },
 ];
 
-async function complete(access: Access, url: string, model: string, instructions: string, content: string | AudioContent) {
+async function complete(access: OwnAccess, url: string, model: string, instructions: string, content: string | AudioContent) {
   const response = await post<{
     choices?: { finish_reason?: string; message?: { content?: string } }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
@@ -201,9 +220,18 @@ async function complete(access: Access, url: string, model: string, instructions
 
 export async function transcribe(
   audio: PreparedAudio, access: Access, geminiModel: string, options: RewriteOptions,
-  title: string, terms: string, report: (progress: Progress) => void,
+  title: string, terms: string, report: (progress: Progress) => void, renderUrl?: string,
 ): Promise<{ markdown: string; cleanupFailed: boolean; model: string; metrics: UsageMetrics }> {
   const prompt = buildPrompt(options, title, terms);
+  if (access.source === 'invitation') {
+    if (!renderUrl) throw new Error('Falta la dirección del servicio de transcripción.');
+    const { markdown, cleanupFailed, model, usageMetadata } = await transcribeViaRender({
+      audio, token: access.token, renderUrl, title, terms, options, word: access.word, report,
+    });
+    const { promptTokenCount, candidatesTokenCount, thoughtsTokenCount, totalTokenCount } = usageMetadata ?? {};
+    const metrics = tokenCounts(promptTokenCount, addReportedCounts(candidatesTokenCount, thoughtsTokenCount), totalTokenCount);
+    return { markdown, cleanupFailed: cleanupFailed ?? false, model, metrics: withCost(metrics, tokenCostUsd(model, metrics)) };
+  }
   if (access.provider === 'gemini') {
     const { markdown, cleanupFailed, usageMetadata } = await transcribeGemini(audio, geminiModel, access.apiKey, prompt, report);
     const { promptTokenCount, candidatesTokenCount, thoughtsTokenCount, totalTokenCount } = usageMetadata ?? {};
