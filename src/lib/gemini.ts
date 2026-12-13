@@ -1,4 +1,4 @@
-import { MB, toBase64, type PreparedAudio } from './audio';
+import { AUDIO_SIZE_LIMITS, assertAudioSize, MB, toBase64, type PreparedAudio } from './audio';
 import { SYSTEM_INSTRUCTION } from './prompt';
 
 const API = 'https://generativelanguage.googleapis.com';
@@ -40,7 +40,7 @@ function responseError(status: number, action: string): Error {
 async function request(url: string, action: string, init?: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, redirect: 'error' });
+    response = await fetch(url, { ...init, redirect: 'error', signal: init?.signal ?? AbortSignal.timeout(5 * 60 * 1000) });
   } catch {
     throw new Error(`${action}. Comprueba tu conexión e inténtalo de nuevo.`);
   }
@@ -120,6 +120,7 @@ export async function transcribe(
   let cleanupFailed = false;
   let markdown: string;
   let usageMetadata: Generation['usageMetadata'];
+  assertAudioSize(audio.blob.size, AUDIO_SIZE_LIMITS.gemini, 'máximo 2 GB con Gemini directo');
 
   try {
     let media;

@@ -133,6 +133,42 @@ if (require.main === module) {
     assert.equal(admin('admin_set_member', { ...revoke, revoked: false }).ok, true);
     assert.equal(authorize().ok, true);
   });
+
+  function crearMiembro(h) {
+    const { post, master } = h;
+    const word = 'grupo-prueba';
+    assert.equal(post({ action: 'admin_upsert_word', password: master, word, note: '', active: true }).ok, true);
+    const { inviteCode } = post({ action: 'admin_status', password: master }).words.find((entry) => entry.word === word);
+    const accessToken = 'T'.repeat(43);
+    const signup = { action: 'redeem_secure', word, inviteCode, accessToken, deviceId: 'device-1', name: 'Ana' };
+    return { ...h, word, accessToken, signup };
+  }
+
+  test('instalacion se recupera de forma idempotente si el miembro ya existía pero faltaba la fila', () => {
+    const { post, sheets, signup } = crearMiembro(createHarness());
+    assert.equal(post(signup).ok, true);
+    const rows = sheets.get('Registro_Uso');
+    const indice = rows.findIndex((row) => row[1] === 'instalacion');
+    assert.ok(indice >= 0);
+    rows.splice(indice, 1);
+    assert.equal(post(signup).ok, true);
+    assert.equal(post(signup).ok, true);
+    assert.equal(rows.filter((row) => row[1] === 'instalacion').length, 1);
+  });
+
+  test('la descarga conserva el modelo exacto de su jobId', () => {
+    const { post, sheets, bridge, word, accessToken, signup } = crearMiembro(createHarness());
+    assert.equal(post(signup).ok, true);
+    const jobHydrogen = randomUUID();
+    const jobNeon = randomUUID();
+    for (const [jobId, model] of [[jobHydrogen, 'gemini-4-hydrogen'], [jobNeon, 'gemini-4-neon']]) {
+      assert.equal(post({ action: 'render_log', word, deviceId: 'device-1', model, jobId, bridgeToken: bridge }).ok, true);
+    }
+    assert.equal(post({ action: 'log', event: 'descarga', word, accessToken, detail: '.pdf', jobId: jobHydrogen }).ok, true);
+    assert.equal(post({ action: 'log', event: 'descarga', word, accessToken, detail: '.docx', jobId: jobNeon }).ok, true);
+    const descargas = sheets.get('Registro_Uso').filter((row) => row[1] === 'descarga');
+    assert.deepEqual(descargas.map((row) => [row[5], row[7]]), [['gemini-4-hydrogen', jobHydrogen], ['gemini-4-neon', jobNeon]]);
+  });
 }
 
 module.exports = { createHarness };

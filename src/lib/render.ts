@@ -6,12 +6,20 @@ export interface RenderTranscription {
   markdown: string;
   model: string;
   cleanupFailed?: boolean;
+  jobId?: string;
   usageMetadata?: {
     promptTokenCount?: number;
     candidatesTokenCount?: number;
     thoughtsTokenCount?: number;
     totalTokenCount?: number;
   };
+}
+
+export class RenderError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'RenderError';
+  }
 }
 
 const TIMEOUT_MS = 35 * 60 * 1000;
@@ -43,13 +51,13 @@ function base64UrlUtf8(text: string): string {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-function statusError(status: number): Error {
-  if (status === 401) return new Error('Este acceso ya no es válido. Pide a quien te invitó que revise tu registro.');
-  if (status === 413) return new Error('El audio supera el tamaño admitido por el servicio de transcripción. Divide el archivo en partes más cortas.');
-  if (status === 429) return new Error('Se alcanzó el límite de uso del servicio de transcripción. Inténtalo más tarde.');
-  if (status === 502) return new Error('Gemini no pudo procesar la transcripción en el servicio. Inténtalo de nuevo.');
-  if (status === 503) return new Error('El servicio de transcripción no está disponible temporalmente. Inténtalo más tarde.');
-  return new Error(`El servicio de transcripción no pudo procesar la solicitud (HTTP ${status}).`);
+function statusError(status: number): RenderError {
+  if (status === 401) return new RenderError('Este acceso ya no es válido. Pide a quien te invitó que revise tu registro.', status);
+  if (status === 413) return new RenderError('El audio supera el tamaño admitido por el servicio de transcripción. Divide el archivo en partes más cortas.', status);
+  if (status === 429) return new RenderError('Se alcanzó el límite de uso del servicio de transcripción. Inténtalo más tarde.', status);
+  if (status === 502) return new RenderError('Gemini no pudo procesar la transcripción en el servicio. Inténtalo de nuevo.', status);
+  if (status === 503) return new RenderError('El servicio de transcripción no está disponible temporalmente. Inténtalo más tarde.', status);
+  return new RenderError(`El servicio de transcripción no pudo procesar la solicitud (HTTP ${status}).`, status);
 }
 
 export function transcribeViaRender(input: {
@@ -65,6 +73,9 @@ export function transcribeViaRender(input: {
   const { audio, token, renderUrl, title, terms, options, word, report } = input;
   const url = transcriptionUrl(renderUrl);
   const optionsHeader = base64UrlUtf8(JSON.stringify({ title, terms, options, word }));
+  if (title.length > 300) throw new Error('El título supera los 300 caracteres admitidos. Acórtalo e inténtalo de nuevo.');
+  if (terms.length > 1500) throw new Error('Los términos clave superan los 1500 caracteres admitidos. Acórtalos e inténtalo de nuevo.');
+  if (optionsHeader.length > 8192) throw new Error('Los datos de contexto (título, términos y opciones) superan el tamaño admitido. Acorta el título o los términos e inténtalo de nuevo.');
 
   return new Promise<RenderTranscription>((resolve, reject) => {
     const request = new XMLHttpRequest();
@@ -117,6 +128,7 @@ export function transcribeViaRender(input: {
         markdown,
         model,
         cleanupFailed: typeof result?.cleanupFailed === 'boolean' ? result.cleanupFailed : undefined,
+        jobId: typeof result?.jobId === 'string' && result.jobId.trim() ? result.jobId.trim() : undefined,
         usageMetadata: result?.usageMetadata,
       });
     };

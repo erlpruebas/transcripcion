@@ -65,7 +65,10 @@ export interface Usage {
   model: string;
   detail?: string;
   accessToken?: string;
+  jobId?: string;
 }
+
+const SCRIPT_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
 
 export class BackendError extends Error {
   constructor(message: string, readonly code: string) {
@@ -73,17 +76,22 @@ export class BackendError extends Error {
   }
 }
 
-export async function loadAppConfig(): Promise<AppConfig> {
-  const response = await fetch(`${import.meta.env.BASE_URL}config-app.json`, {
-    cache: 'no-store', signal: AbortSignal.timeout(10000),
-  });
-  if (!response.ok) throw new Error('No se pudo cargar config-app.json.');
-  const config: Partial<AppConfig> | null = await response.json();
-  return {
-    scriptUrl: typeof config?.scriptUrl === 'string' ? config.scriptUrl.trim() : '',
-    sheetUrl: typeof config?.sheetUrl === 'string' ? config.sheetUrl.trim() : '',
-    renderUrl: typeof config?.renderUrl === 'string' ? config.renderUrl.trim() : '',
-  };
+export async function loadAppConfig() {
+  const empty: AppConfig = { scriptUrl: '', sheetUrl: '', renderUrl: '' };
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}config-app.json`, {
+      cache: 'no-store', signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return empty;
+    const config: { scriptUrl?: unknown; sheetUrl?: unknown; renderUrl?: unknown } | null = await response.json();
+    return {
+      scriptUrl: typeof config?.scriptUrl === 'string' ? config.scriptUrl.trim() : '',
+      sheetUrl: typeof config?.sheetUrl === 'string' ? config.sheetUrl.trim() : '',
+      renderUrl: typeof config?.renderUrl === 'string' ? config.renderUrl.trim() : '',
+    };
+  } catch {
+    return empty;
+  }
 }
 
 export class Backend {
@@ -91,6 +99,7 @@ export class Backend {
 
   private async post<T>(action: string, payload: object = {}, keepalive = false): Promise<T> {
     if (!this.config.scriptUrl) throw new BackendError('El servicio de invitaciones y administración aún no está configurado.', 'not_configured');
+    if (!SCRIPT_URL_PATTERN.test(this.config.scriptUrl)) throw new BackendError('La dirección del servicio de invitaciones (scriptUrl) no es válida. Corrige config-app.json.', 'invalid_config');
     let response: Response;
     let result: ({ ok: true } & T) | { ok: false; code?: string; error?: string };
     try {

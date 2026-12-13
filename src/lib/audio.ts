@@ -6,6 +6,18 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
 
 export const AUDIO_ACCEPT = `audio/*,${Object.keys(MIME_TYPES).map((ext) => `.${ext}`).join(',')}`;
 export const MB = 1024 * 1024;
+export const AUDIO_SIZE_LIMITS = {
+  invitation: 2_000_000_000,
+  gemini: 2_000_000_000,
+  openrouter: 20 * MB,
+  speech: 25 * MB,
+} as const;
+
+export function assertAudioSize(size: number, limit: number, label: string) {
+  if (size > limit) {
+    throw new Error(`El audio supera el límite de tamaño (${label}). Divide el archivo en partes más cortas o comprime el audio.`);
+  }
+}
 const SAMPLE_RATE = 16000;
 
 function mimeType(file: File): string {
@@ -15,6 +27,10 @@ function mimeType(file: File): string {
 
 export function isAudio(file: File): boolean {
   return mimeType(file).startsWith('audio/');
+}
+
+export function audioMimeType(file: File): string {
+  return mimeType(file);
 }
 
 export function estimateDuration(file: File): Promise<number | null> {

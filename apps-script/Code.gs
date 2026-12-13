@@ -239,6 +239,7 @@ function canjear_(hojas, datos) {
   const existente = buscarMiembroPorHash_(hojas, word, hash);
   if (existente) {
     if (esRevocado_(existente.fila[6])) return fallo_('revoked', 'Este acceso ha sido revocado.');
+    anotar_(hojas.Registro_Uso, { event: 'instalacion', word, deviceId: textoCelda_(existente.fila[4]), provider: 'gemini', model: leerConfig_(hojas.Config).modelId });
     return { ok: true, word, memberId: textoCelda_(existente.fila[0]), name: textoCelda_(existente.fila[3]) };
   }
   if (invitacion[1] !== 'SI') {
@@ -270,12 +271,18 @@ function registrar_(hojas, datos) {
       return fallo_('unauthorized', 'El acceso no es válido.');
     }
     const deviceId = textoCelda_(encontrado.fila[4]);
-    const registroPrevio = [...filas_(hojas.Registro_Uso)].reverse()
+    const jobId = typeof datos.jobId === 'string' ? datos.jobId.trim() : '';
+    const jobIdValido = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(jobId);
+    const filasRegistro = filas_(hojas.Registro_Uso);
+    const porJobId = jobIdValido ? filasRegistro.find(([, tipo, palabra, id, , , , jobIdGuardado]) =>
+      tipo === 'transcripcion' && normalizarPalabra_(palabra) === word && textoCelda_(id) === deviceId &&
+      textoCelda_(jobIdGuardado).trim().toLowerCase() === jobId.toLowerCase()) : null;
+    const registroPrevio = porJobId ?? [...filasRegistro].reverse()
       .find(([, tipo, palabra, id]) => tipo === 'transcripcion' && normalizarPalabra_(palabra) === word && textoCelda_(id) === deviceId);
     anotar_(hojas.Registro_Uso, {
       event: 'descarga', word, deviceId,
       provider: 'gemini', model: registroPrevio ? textoCelda_(registroPrevio[5]) : '',
-      detail: datos.detail,
+      detail: datos.detail, jobId: jobIdValido ? jobId : undefined,
     });
     return { ok: true };
   }

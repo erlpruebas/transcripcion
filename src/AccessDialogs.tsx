@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createElement, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { CircleAlert, X } from 'lucide-react';
 import { Backend, BackendError, type AccessWord, type AdminStatus } from './lib/backend';
 import type { ModelOption } from './lib/modelConfig';
@@ -50,9 +50,9 @@ export function HelpDialog({ close }: { close: () => void }) {
   </Modal>;
 }
 
-export function SettingsDialog({ access, showMetrics, onToggleMetrics, close, save, clear }: {
+export function SettingsDialog({ access, showMetrics, onToggleMetrics, close, save, clear, clearInvitation }: {
   access: Access | null; showMetrics: boolean; onToggleMetrics: (value: boolean) => void;
-  close: () => void; save: (key: string) => void; clear: () => void;
+  close: () => void; save: (key: string) => void; clear: () => void; clearInvitation?: () => void;
 }) {
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
@@ -74,6 +74,10 @@ export function SettingsDialog({ access, showMetrics, onToggleMetrics, close, sa
     }
   }
 
+  const invitationButton = access?.source === 'invitation' && clearInvitation
+    ? createElement('button', { type: 'button', className: 'secondary', onClick: () => update(clearInvitation, 'Invitación quitada. Puedes registrarte de nuevo con un enlace o usar tu clave propia.') }, 'Quitar invitación')
+    : null;
+
   return <Modal title="Configuración" close={close}>
     <p className="access-status">{status}</p>
     <form className="modal-form" onSubmit={(event) => {
@@ -92,6 +96,7 @@ export function SettingsDialog({ access, showMetrics, onToggleMetrics, close, sa
           onClick={() => update(clear, 'Clave propia borrada.')}>Borrar clave propia</button>}
       </div>
     </form>
+    {invitationButton}
     <div className="settings-divider" />
     <label className="check-row">
       <input type="checkbox" checked={showMetrics} onChange={(event) => onToggleMetrics(event.target.checked)} />

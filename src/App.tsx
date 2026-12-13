@@ -1,15 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { AudioLines, Check, ChevronDown, CircleAlert, Copy, Download, FileAudio, FileText, HelpCircle, LoaderCircle, LockKeyhole, Moon, Settings, Share2, SlidersHorizontal, Sun, UploadCloud, X } from 'lucide-react';
 import { AdminDialog, HelpDialog, SettingsDialog } from './AccessDialogs';
-import { AUDIO_ACCEPT, estimateDuration, isAudio, MB, prepareAudio } from './lib/audio';
+import { AUDIO_ACCEPT, AUDIO_SIZE_LIMITS, audioMimeType, estimateDuration, isAudio, MB, prepareAudio } from './lib/audio';
 import { Backend, BackendError, loadAppConfig, type Usage } from './lib/backend';
 import { downloadFormats, parseMarkdown, toPlainText, type Block, type ExportFormat, type Inline } from './lib/exporters';
 import { loadModelConfig } from './lib/modelConfig';
 import {
-  clearOwnAccess, developmentAccess, getDeviceId, providerNames, readInvitation, readOwnAccess,
+  clearInvitation, clearOwnAccess, developmentAccess, getDeviceId, providerNames, readInvitation, readOwnAccess,
   saveInvitation, saveOwnAccess, transcribe, type Progress, type UsageMetrics,
 } from './lib/providers';
 import type { RewriteOptions } from './lib/prompt';
+import { RenderError } from './lib/render';
 import { appUrl, copyLink, invitationFromUrl, readLastInvitation, saveLastInvitation } from './lib/share';
 
 const rewriteLabels: { key: keyof RewriteOptions; label: string }[] = [
@@ -134,6 +135,7 @@ export default function App() {
   const [selected, setSelected] = useState<ExportFormat[]>(['docx']);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState('');
+  const [invitationRevoked, setInvitationRevoked] = useState(false);
   const [exportError, setExportError] = useState('');
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -266,12 +268,24 @@ export default function App() {
     if (dropped) chooseFile(dropped);
   }
 
+  function removeSavedInvitation(word?: string) {
+    const revokedWord = word ?? invitation?.word;
+    clearInvitation(revokedWord);
+    setInvitation(null);
+    setInvitationRevoked(false);
+    setError('');
+    const last = readLastInvitation();
+    if (last && revokedWord && last.word === revokedWord) setLink(last);
+    else if (revokedWord) setInvitationNotice('Invitación guardada quitada. Puedes registrarte de nuevo con un enlace de invitación o usar tu clave propia.');
+  }
+
   async function generate() {
     if (!file || busy || !access || redeeming) return;
     setProgress({ phase: 'preparing' });
     setError('');
     setExportError('');
     setCopied(false);
+    setInvitationRevoked(false);
     const documentTitle = title.trim();
     try {
       let model = '';
@@ -287,12 +301,22 @@ export default function App() {
       const audioDuration = access.provider === 'openai' && duration === null && request?.file === file
         ? await request.promise
         : duration;
-      const audio = await prepareAudio(file, audioDuration);
+      let audio;
+      if (access.source === 'invitation') {
+        if (!isAudio(file)) throw new Error('Selecciona un archivo de audio válido.');
+        if (file.size > AUDIO_SIZE_LIMITS.invitation) throw new Error('El audio supera el límite de 2 GB admitido con invitación. Divide el archivo en partes más cortas.');
+        const mimeType = audioMimeType(file);
+        if (!mimeType.startsWith('audio/')) throw new Error('Selecciona un archivo de audio válido.');
+        audio = { blob: file, mimeType, durationSeconds: duration ?? undefined };
+      } else {
+        audio = await prepareAudio(file, audioDuration);
+      }
       const generated = await transcribe(audio, access, model, rewrite, documentTitle, terms, setProgress, backend?.config.renderUrl);
       const usage = {
         deviceId: getDeviceId(), provider: access.provider, model: generated.model,
         word: access.source === 'invitation' ? access.word : undefined,
         accessToken: access.source === 'invitation' ? access.token : undefined,
+        jobId: generated.jobId,
       };
       setResult({ ...generated, title: documentTitle, file, usage });
       const detail = [
@@ -303,6 +327,7 @@ export default function App() {
     } catch (issue) {
       setProgress(null);
       setError(issue instanceof Error ? issue.message : 'No se pudo completar la transcripción.');
+      if (issue instanceof RenderError && issue.status === 401) setInvitationRevoked(true);
     }
   }
 
@@ -384,6 +409,12 @@ export default function App() {
     ? 'Preparando audio en Gemini'
     : progress && phaseLabels[progress.phase];
 
+  const revokedNotice = invitationRevoked ? createElement('section', { className: 'card settings page-message', 'aria-label': 'Invitación revocada' },
+    createElement('p', { className: 'message error', role: 'alert' }, 'Este acceso ya no es válido. Puede que quien te invitó haya revocado tu registro: espera y reinténtalo si restaura tu acceso, o quita la invitación guardada para registrarte de nuevo con un enlace o usar tu clave propia.'),
+    createElement('div', { className: 'modal-actions' },
+      createElement('button', { type: 'button', className: 'secondary', onClick: () => { setInvitationRevoked(false); void generate(); } }, 'Esperar y reintentar'),
+      createElement('button', { type: 'button', className: 'secondary', onClick: () => removeSavedInvitation() }, 'Quitar invitación guardada'))) : null;
+
   return <>
     <header className="site-header">
       <div className="shell header-inner">
@@ -419,6 +450,7 @@ export default function App() {
         </form>
       </section>}
       {invitationNotice && <p className="message notice page-message" role="status">{invitationNotice}</p>}
+      {revokedNotice}
       {(shareNotice || manualShare) && <p className="message notice page-message" role="status">
         {manualShare ? <span>Copia este enlace para compartir <a href={manualShare}>{manualShare}</a></span> : shareNotice}
       </p>}
@@ -548,6 +580,7 @@ export default function App() {
       }}
       close={closeDialog}
       save={(key) => setOwnAccess(saveOwnAccess(key))}
+      clearInvitation={() => removeSavedInvitation()}
       clear={() => { clearOwnAccess(); setOwnAccess(null); }} />}
     {dialog === 'admin' && <AdminDialog backend={backend} close={closeDialog} />}
   </>;

@@ -1,4 +1,4 @@
-import { MB, convertAudioToWav, toBase64, type PreparedAudio } from './audio';
+import { AUDIO_SIZE_LIMITS, assertAudioSize, MB, convertAudioToWav, toBase64, type PreparedAudio } from './audio';
 import { transcribe as transcribeGemini, type Progress } from './gemini';
 import { buildPrompt, SYSTEM_INSTRUCTION, type RewriteOptions } from './prompt';
 import { transcribeViaRender } from './render';
@@ -92,6 +92,23 @@ export function clearOwnAccess() {
   localStorage.removeItem(ownKey);
 }
 
+export function clearInvitation(word?: string) {
+  try {
+    localStorage.removeItem(invitationKey);
+    if (word) {
+      localStorage.removeItem(cohortKey(word));
+      const normalized = normalizeWord(word);
+      if (normalized !== word) localStorage.removeItem(cohortKey(normalized));
+    } else {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(`${invitationKey}:`)) localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Sin almacenamiento disponible, la invitación solo vive en esta sesión.
+  }
+}
+
 export function saveInvitation(invitation: InvitationAccess) {
   const { source, provider, word, token, memberId, name } = invitation;
   const saved = JSON.stringify({ source, provider, word, token, memberId, name });
@@ -128,8 +145,8 @@ export function getDeviceId() {
 }
 
 const speechProviders = {
-  groq: { url: 'https://api.groq.com/openai/v1', speech: 'whisper-large-v3-turbo', chat: 'llama-3.3-70b-versatile', usdPerSecond: 0.04 / 3600 },
-  openai: { url: 'https://api.openai.com/v1', speech: 'gpt-4o-mini-transcribe', chat: 'gpt-4o-mini', usdPerSecond: 0.003 / 60 },
+  groq: { url: 'https://api.groq.com/openai/v1', speech: 'whisper-large-v3-turbo', chat: 'openai/gpt-oss-120b', usdPerSecond: 0.04 / 3600 },
+  openai: { url: 'https://api.openai.com/v1', speech: 'gpt-transcribe', chat: 'gpt-4o-mini', usdPerSecond: 0.003 / 60 },
 };
 const openRouter = { url: 'https://openrouter.ai/api/v1', model: 'google/gemini-3-flash-preview' };
 
@@ -139,7 +156,7 @@ const tokenPrices: Readonly<Record<string, readonly [input: number, output: numb
   'gemini-3.8-flash': [0.75, 3.75],
   'gemini-3.5-flash-lite': [0.30, 2.50],
   'gemini-4-neon': [3.00, 15.00],
-  [speechProviders.groq.chat]: [0.59, 0.79],
+  [speechProviders.groq.chat]: [0.15, 0.60],
   [speechProviders.openai.chat]: [0.15, 0.60],
   [openRouter.model]: [0.50, 3.00],
 };
@@ -182,7 +199,7 @@ async function post<T>(access: OwnAccess, url: string, body: FormData | object):
   if (!multipart) headers['Content-Type'] = 'application/json';
   let response: Response;
   try {
-    response = await fetch(url, { method: 'POST', headers, body: multipart ? body : JSON.stringify(body), redirect: 'error' });
+    response = await fetch(url, { method: 'POST', headers, body: multipart ? body : JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(5 * 60 * 1000) });
   } catch {
     throw new Error(`No se pudo conectar con ${name}. Comprueba tu conexión e inténtalo de nuevo.`);
   }
@@ -221,30 +238,33 @@ async function complete(access: OwnAccess, url: string, model: string, instructi
 export async function transcribe(
   audio: PreparedAudio, access: Access, geminiModel: string, options: RewriteOptions,
   title: string, terms: string, report: (progress: Progress) => void, renderUrl?: string,
-): Promise<{ markdown: string; cleanupFailed: boolean; model: string; metrics: UsageMetrics }> {
+) {
   const prompt = buildPrompt(options, title, terms);
   if (access.source === 'invitation') {
     if (!renderUrl) throw new Error('Falta la dirección del servicio de transcripción.');
-    const { markdown, cleanupFailed, model, usageMetadata } = await transcribeViaRender({
+    assertAudioSize(audio.blob.size, AUDIO_SIZE_LIMITS.invitation, 'máximo 2 GB con invitación');
+    const { markdown, cleanupFailed, model, usageMetadata, jobId } = await transcribeViaRender({
       audio, token: access.token, renderUrl, title, terms, options, word: access.word, report,
     });
     const { promptTokenCount, candidatesTokenCount, thoughtsTokenCount, totalTokenCount } = usageMetadata ?? {};
     const metrics = tokenCounts(promptTokenCount, addReportedCounts(candidatesTokenCount, thoughtsTokenCount), totalTokenCount);
-    return { markdown, cleanupFailed: cleanupFailed ?? false, model, metrics: withCost(metrics, tokenCostUsd(model, metrics)) };
+    return { markdown, cleanupFailed: cleanupFailed ?? false, model, jobId, metrics: withCost(metrics, tokenCostUsd(model, metrics)) };
   }
   if (access.provider === 'gemini') {
     const { markdown, cleanupFailed, usageMetadata } = await transcribeGemini(audio, geminiModel, access.apiKey, prompt, report);
     const { promptTokenCount, candidatesTokenCount, thoughtsTokenCount, totalTokenCount } = usageMetadata ?? {};
     const metrics = tokenCounts(promptTokenCount, addReportedCounts(candidatesTokenCount, thoughtsTokenCount), totalTokenCount);
-    return { markdown, cleanupFailed, model: geminiModel, metrics: withCost(metrics, tokenCostUsd(geminiModel, metrics)) };
+    return { markdown, cleanupFailed, model: geminiModel, jobId: undefined, metrics: withCost(metrics, tokenCostUsd(geminiModel, metrics)) };
   }
 
   let format = audioFormats[audio.mimeType.split(';', 1)[0].toLowerCase()];
   if (access.provider === 'openrouter') {
+    assertAudioSize(audio.blob.size, AUDIO_SIZE_LIMITS.openrouter, 'máximo 20 MB con OpenRouter');
     if (!format) {
       audio = await convertAudioToWav(audio);
       format = 'wav';
     }
+    assertAudioSize(audio.blob.size, AUDIO_SIZE_LIMITS.openrouter, 'máximo 20 MB con OpenRouter');
     report({ phase: 'uploading' });
     const data = await toBase64(audio.blob);
     report({ phase: 'generating' });
@@ -253,7 +273,7 @@ export async function transcribe(
       { type: 'input_audio', input_audio: { data, format } },
     ]);
     report({ phase: 'done' });
-    return { markdown, cleanupFailed: false, model: openRouter.model, metrics: withCost(metrics, tokenCostUsd(openRouter.model, metrics)) };
+    return { markdown, cleanupFailed: false, model: openRouter.model, jobId: undefined, metrics: withCost(metrics, tokenCostUsd(openRouter.model, metrics)) };
   }
 
   const provider = speechProviders[access.provider];
@@ -287,7 +307,7 @@ export async function transcribe(
   const rewrite = options.literal ? Boolean(terms.trim()) : options.removeFillers || options.paragraphs || options.headings || Boolean(terms.trim());
   if (!rewrite) {
     report({ phase: 'done' });
-    return { markdown: raw, cleanupFailed: false, model: provider.speech, metrics: withCost(speechUsage, speechCost) };
+    return { markdown: raw, cleanupFailed: false, model: provider.speech, jobId: undefined, metrics: withCost(speechUsage, speechCost) };
   }
 
   report({ phase: 'generating' });
@@ -301,5 +321,5 @@ export async function transcribe(
   );
   const cost = speechCost === undefined || chatCost === undefined ? undefined : speechCost + chatCost;
   report({ phase: 'done' });
-  return { markdown, cleanupFailed: false, model: `${provider.speech} + ${provider.chat}`, metrics: withCost(metrics, cost) };
+  return { markdown, cleanupFailed: false, model: `${provider.speech} + ${provider.chat}`, jobId: undefined, metrics: withCost(metrics, cost) };
 }

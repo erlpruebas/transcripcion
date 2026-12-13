@@ -1,21 +1,57 @@
 # Transcripción
 
-Convierte audio en texto con Gemini, Groq, OpenRouter u OpenAI y descarga el resultado en Word (.docx), PDF (.pdf), Markdown (.md) o texto plano (.txt). Puedes canjear una invitación o guardar tu propia clave API en Configuración.
+Convierte audio en texto y descarga el resultado en Word (.docx), PDF (.pdf), Markdown (.md) o texto plano (.txt). Puedes entrar con una invitación o guardar tu propia clave API de Gemini, Groq, OpenRouter u OpenAI en Configuración.
 
-## Conectar Google Sheets
+## Arquitectura vigente
 
-1. Crea una hoja de cálculo privada. Abre **Extensiones → Apps Script**, pega el contenido de [apps-script/Code.gs](apps-script/Code.gs) en `Code.gs` y guarda.
-2. En **Configuración del proyecto → Propiedades del script**, añade `ADMIN_PASSWORD` con tu contraseña maestra. Ejecuta `inicializar` desde el editor y concede los permisos. Se crearán las hojas `Config`, `Claves_API`, `Claves_Acceso` y `Registro_Uso`.
-3. En **Implementar → Nueva implementación**, elige **Aplicación web**, **Ejecutar como: Yo** y acceso **Cualquier persona**, también sin iniciar sesión. Copia la URL de la aplicación web que termina en `/exec`.
-4. Pega esa URL en `scriptUrl` de [public/config-app.json](public/config-app.json). Puedes poner la URL de la hoja de cálculo en `sheetUrl` para el acceso rápido desde el panel.
-5. Publica el sitio. Abre el Modo Desarrollador con cinco clics seguidos en el título de la cabecera o con `#admin` al final de la URL. Entra con la contraseña maestra, añade y activa una clave API, crea una palabra clave y usa **Copiar enlace** para compartir la invitación.
+La aplicación se reparte en tres piezas:
 
-El panel administra las invitaciones, la clave para nuevas instalaciones y el modelo activo de Gemini. Cada invitación canjeada entrega una copia de la clave al navegador. Si cancelas una palabra, las instalaciones anteriores conservan la clave que recibieron. Gestiona la revocación de esa clave desde su proveedor. El registro guarda actividad por identificador de navegador, palabra y proveedor, con datos como la duración aproximada y el formato de descarga.
+- **GitHub Pages** sirve únicamente la interfaz (HTML, CSS y JavaScript). No guarda ninguna clave compartida.
+- **Google Sheets + Apps Script** (`apps-script/Code.gs`) gestionan las invitaciones, la administración y las estadísticas:
+  - El canje actual es `redeem_secure`: valida la invitación en el servidor y devuelve un token personal, no una clave de API.
+  - Permite revocar el acceso de forma individual, por persona, sin afectar al resto.
+  - Guarda el modelo activo de Gemini y las estadísticas de uso. Los registros de transcripción y descarga se atribuyen por `jobId`, el identificador del trabajo que devuelve Render.
+  - La hoja es privada y se protege con la contraseña de administración del panel.
+- **Servidor de Render** (`erlpruebas/transcripcion-render`) guarda la clave compartida de Gemini y procesa los audios:
+  - Audios pequeños: Gemini directamente.
+  - Audios grandes (más de 10 MiB): mediante Gemini Files, con seguimiento del trabajo hasta que el archivo está listo.
 
-## GitHub Pages
+Las invitaciones se comparten con un enlace del tipo `?acceso=<palabra>#invitacion=<código>`: la palabra va en la consulta y el código solo en el fragmento de la URL. Cada persona invitada queda registrada y su acceso puede revocarse esa persona sin tocar a las demás.
 
-En **Settings → Pages**, elige **GitHub Actions** como fuente. Envía los cambios a `main` o ejecuta el workflow manualmente desde **Actions**. Los archivos publicados solo necesitan la configuración de URLs. Guarda las claves compartidas en la hoja privada.
+## Pruebas aisladas antes de publicar
+
+Antes de tocar producción, prueba cualquier cambio en la ruta aislada `/app-pruebas/`:
+
+1. Publica primero la versión de prueba en `/app-pruebas/` (misma interfaz, sin sustituir la página pública).
+2. Comprueba en esa copia el recorrido completo: canje de invitación, transcripción pequeña y grande, descarga y registro con `jobId`.
+3. Solo si la prueba aislada funciona, sigue los pasos de publicación de abajo.
+
+## Pasos de publicación (en orden)
+
+1. **Actualiza Apps Script**: pega `apps-script/Code.gs` en tu proyecto, añade la propiedad `RENDER_BRIDGE_TOKEN` con un valor secreto compartido con Render, guarda y crea una nueva implementación de aplicación web (ejecutar como el propietario, acceso para cualquier persona).
+2. **Despliega Render**: despliega `erlpruebas/transcripcion-render` y comprueba que `GET /healthz` responde `200`.
+3. **Retira las implementaciones antiguas que servían `redeem`**: el canje antiguo entregaba la clave compartida al navegador. Desactívalo o sustitúyelo por `redeem_secure` para que ninguna dirección siga entregando claves.
+4. **Revoca la clave compartida antigua** en el proveedor, por si alguna copia quedó en navegadores.
+5. **Publica en GitHub Pages**: envía a `main` o ejecuta el workflow *Desplegar Transcripción en GitHub Pages* desde Actions. El workflow ejecuta las pruebas antes de compilar.
+
+Configura las direcciones en `public/config-app.json`: `scriptUrl` (Apps Script), `sheetUrl` (enlace rápido a la hoja, opcional) y `renderUrl` (servidor de Render).
 
 ## Desarrollo local
 
-Ejecuta `npm.cmd ci` y luego `npm.cmd run dev` en Windows. En otros sistemas, usa `npm`. Puedes definir `VITE_GEMINI_API_KEY` en `.env.local` para usar Gemini durante el desarrollo. Con `scriptUrl` vacío, la app admite claves propias y lee el modelo de Gemini de [public/config-modelo.json](public/config-modelo.json). Ejecuta `npm.cmd run build` para compilar.
+En Windows usa `npm.cmd`:
+
+```powershell
+npm.cmd ci
+npm.cmd test
+npm.cmd run dev
+npm.cmd run build
+```
+
+- `npm.cmd test` ejecuta las pruebas de la interfaz (Vitest) y las de Apps Script.
+- `npm.cmd run dev` arranca el servidor de desarrollo de Vite.
+- `npm.cmd run build` compila y deja el resultado en `dist/`.
+- Para desarrollo en local puedes definir `VITE_GEMINI_API_KEY` en `.env.local` y usar tu propia clave de Gemini; no la subas al repositorio.
+
+## Modo desarrollador
+
+Abre el panel con cinco clics seguidos en el título de la cabecera o con `#admin` al final de la URL, y entra con la contraseña maestra. Desde ahí administras palabras de invitación y enlaces para copiar, personas invitadas y su revocación, el modelo activo y las estadísticas de uso.
